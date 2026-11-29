@@ -126,7 +126,7 @@ Covers requirements scenarios 1, 3, 6.
 | | |
 |---|---|
 | **Params** | `value` number (required); `from_unit`, `to_unit` strings (required); `precision` int 0–6, default 3; `uncertainty` number ≥ 0, optional; `experiment_id` optional; `engineer_id` (required for length). |
-| **Units (registry v1)** | Exactly the units named in `requirements.md`: temperature `C`, `F`, `K`; length `mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi`; mass `mg`, `g`, `kg`, `t`, `lb`, `oz`. Aliases: `°C`, `degC`, `celsius`; `°F` (U+00B0 or U+02DA), `degF`, `fahrenheit`; `kelvin`; `kilometer(s)`, `mile(s)`, `meter(s)`/`metre(s)`, `kilogram(s)`… - case-insensitive, trimmed. |
+| **Units (registry v1)** | Exactly the units named in `requirements.md`: temperature `C`, `F`, `K`; length `mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi`; mass `mg`, `g`, `kg`, `t`, `lb`, `oz`. Aliases: `°C`, `degC`, `celsius`; `°F` (U+00B0 or U+02DA), `degF`, `fahrenheit`; `kelvin`; `kilometer(s)`, `mile(s)`, `meter(s)`/`metre(s)`, `kilogram(s)`… - case-insensitive, trimmed at the edges; the only inner space accepted is after ° (° F), any other inner space makes the unit unknown (m m→UNSUPPORTED_UNIT, never mm). |
 | **Algorithm** | Resolve both units → dimension check → temperature: canonical formulas (`F = C × 9/5 + 32`, `K = C + 273.15`); others: exact decimal factor via base unit (`1 mi = 1.609344 km` -> `1 km = 0.621371192237334 mi`). Uncertainty: multiplied by the scale part only (`±0.1 °C -> ±0.18 °F`). Rounding: `decimal` half-up to `precision`. |
 | **Returns (`ConversionResult`)** | `value` (rounded), `raw_value`, `unit`, `uncertainty` / `uncertainty_supplied`, `precision`, `rounding_rule`, `display` (`"77.00 ± 0.18 °F"`), `source`, `conversion {id, version, kind, factor, expression}`, `experiment_id`, `engineer_id`. |
 | **Stage-1 errors** (`422`) | `FIELD_REQUIRED`, `FIELD_TYPE`, `UNKNOWN_FIELD`, `VALUE_NOT_FINITE`, `VALUE_OUT_OF_RANGE`, `INVALID_PRECISION`, `NEGATIVE_UNCERTAINTY`, `VALUE_MUST_BE_POSITIVE` (length). |
@@ -179,7 +179,7 @@ Covers requirements scenario 4.
 | | |
 |---|---|
 | **Params** | `text` (required, ≤ 10 000 chars); `profile` from a fixed list, v1: `title-basic-v1` (default); `author_id`, `document_id` (required). |
-| **Profile `title-basic-v1`** | Split on whitespace, keep whitespace as is; in each token make the first letter upper case and the rest lower case. No small-word exceptions (so `"the lazy dog"` → `"The Lazy Dog"`). Supported characters: printable Unicode letters, digits, punctuation, spaces; control characters are not supported. |
+| **Profile `title-basic-v1`** | Split on whitespace, keep whitespace as is; in each token make the first letter upper case and the rest lower case. No small-word exceptions (so `"the lazy dog"` → `"The Lazy Dog"`). Supported characters: printable Unicode letters, digits, punctuation, spaces; control characters and invisible format characters (Unicode category Cf, e.g. U+200B zero-width space, U+202E right-to-left override) are not supported. |
 | **Returns (`TextResult`)** | `text`, `profile`, `profile_version`, `author_id`, `document_id`, `transformed_at`. |
 | **Stage-1 errors** (`422`) | `FIELD_REQUIRED`, `FIELD_TYPE`, `UNKNOWN_FIELD`, `TEXT_EMPTY`, `TEXT_TOO_LONG`, `PROFILE_NOT_FOUND`, `UNSUPPORTED_CHARACTERS` (details: positions). |
 | **Stage-2 errors** | None expected (pure function); an unexpected exception → `TOOL_INTERNAL_ERROR`. |

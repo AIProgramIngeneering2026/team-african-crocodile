@@ -77,6 +77,17 @@ def test_below_absolute_zero_is_a_job_error_kept_in_history(real_dispatcher, rep
 def test_negative_kelvin_is_below_absolute_zero():
     assert run({"value": -1, "from_unit": "K", "to_unit": "C"}).error.code == codes.BELOW_ABSOLUTE_ZERO
 
+@pytest.mark.parametrize("spelled", ["m m", "k m", "mi le", "d e g F"])
+def test_spaces_inside_a_unit_are_not_removed(spelled):
+    """Review on PR #35: "m m" used to be read as "mm" — 1 "m m" -> 0.001 m, a silent wrong answer."""
+    result = run({"value": 1, "from_unit": spelled, "to_unit": "m", "engineer_id": "E"})
+    assert result.error.code == codes.UNSUPPORTED_UNIT
+
+
+@pytest.mark.parametrize("spelled", [" km ", "\tKM\n", "°  F", "° F"])
+def test_spaces_at_the_edges_and_after_a_degree_sign_are_accepted(spelled):
+    assert run({"value": 1, "from_unit": spelled, "to_unit": "km" if "k" in spelled.lower() else "F",
+                "engineer_id": "E"}).ok
 
 def test_unsupported_unit_is_a_job_error_listing_supported_units(real_dispatcher):
     job = real_dispatcher.submit("convert_unit", {"value": 1, "from_unit": "C", "to_unit": "parsec"},
