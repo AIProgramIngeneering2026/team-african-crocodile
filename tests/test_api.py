@@ -114,6 +114,7 @@ def test_missing_idempotency_key_400(api, sql_repo):
         (b'{"operation": "convert_unit", "params": {"value": NaN}}', "NaN"),
         (b"\xff\xfe", "not UTF-8"),
         (b"[" * 50_000, "nested too deeply"),
+        (b'{"operation": "convert_unit", "params": {"value": ' + b"9" * 5_000 + b"}}", "integer over 4300 digits"), 
     ],
 )
 def test_malformed_body_400(api, sql_repo, raw, why):
