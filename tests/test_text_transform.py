@@ -57,6 +57,7 @@ def test_profile_defaults_to_title_basic_v1():
         ({"text": "   \n"}, "params.text", codes.TEXT_EMPTY),
         ({"text": "a" * (MAX_TEXT_LENGTH + 1)}, "params.text", codes.TEXT_TOO_LONG),
         ({"text": "bad\x00char"}, "params.text", codes.UNSUPPORTED_CHARACTERS),
+        ({"text": "hello\u200bWORLD"}, "params.text", codes.UNSUPPORTED_CHARACTERS),
         ({"text": 42}, "params.text", codes.FIELD_TYPE),
         ({"profile": "title-fancy-v9"}, "params.profile", codes.PROFILE_NOT_FOUND),
         ({"author_id": None}, "params.author_id", codes.FIELD_REQUIRED),
@@ -69,6 +70,13 @@ def test_wrong_field(params, field, code):
         TextTransformTool().validate({"text": "ok", **IDS, **params})
     assert field_codes(info.value) == {field: code}
 
+@pytest.mark.parametrize("invisible", ["\u200b", "\u200d", "\u2060", "\ufeff", "\u202e", "\u00ad"])
+def test_invisible_format_characters_are_rejected_with_their_position(invisible):
+    """Review on PR #35: "hello<U+200B>WORLD" looked like two words but was one token -> "Hello<U+200B>world"."""
+    with pytest.raises(ParamsInvalid) as info:
+        TextTransformTool().validate({"text": f"hello{invisible}WORLD", **IDS})
+    (error,) = info.value.errors
+    assert error.code == codes.UNSUPPORTED_CHARACTERS and error.rejected_value == [5]
 
 def test_text_at_the_limit_is_accepted():
     TextTransformTool().validate({"text": "a" * MAX_TEXT_LENGTH, **IDS})

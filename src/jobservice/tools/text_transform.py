@@ -23,7 +23,9 @@ DEFAULT_PROFILE = "title-basic-v1"
 PROFILES = {"title-basic-v1": "1"}  # profile id -> profile version
 _ALLOWED = ("text", "profile", "author_id", "document_id")
 _ALLOWED_CONTROL = {"\t", "\n", "\r"}
-_UNSUPPORTED_CATEGORIES = {"Cc", "Cs", "Co", "Cn"}  # control, surrogate, private use, unassigned
+# control, invisible format (U+200B zero-width space, U+202E right-to-left override ...), surrogate, private use,
+# unassigned. The profile supports printable characters only (tool-contract.md).
+_UNSUPPORTED_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn"}
 _WHITESPACE = re.compile(r"(\s+)")
 
 
