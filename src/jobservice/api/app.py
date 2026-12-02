@@ -219,12 +219,12 @@ class JobServiceApp:
             body = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constants)
         except json.JSONDecodeError as exc:
             raise MalformedRequest("Request body is not valid JSON.", {"position": exc.pos}) from exc
-        except ValueError as exc:  # e.g. an integer with > 4300 digits (Python's int conversion limit)
-            raise MalformedRequest("Request body contains a value that cannot be read (number too long?).") from exc    
         except _BadJson as exc:
             raise MalformedRequest(str(exc)) from exc
         except RecursionError as exc:  # "[[[[..." 30 000 levels deep still fits in 64 KiB
             raise MalformedRequest("Request body is nested too deeply.") from exc
+        except ValueError as exc:  # keep LAST: _BadJson is also a ValueError. E.g. an integer > 4300 digits
+            raise MalformedRequest("Request body contains a value that cannot be read (number too long?).") from exc
         if not isinstance(body, dict):
             raise MalformedRequest("Request body must be a JSON object {operation, params}.")
         unknown = sorted(set(body) - _ENVELOPE_FIELDS)
