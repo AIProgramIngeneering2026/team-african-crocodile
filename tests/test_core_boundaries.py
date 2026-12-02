@@ -15,6 +15,10 @@ How imports are read: every import is resolved to FULL module paths before any r
   from urllib import request                             -> urllib.request
 cannot slip past a rule. Rules compare full dotted paths on segment boundaries (`matches`), never just the
 first segment, so `urllib.request` can be forbidden while `urllib.parse` is allowed.
+
+Our own modules are checked with ALLOW-lists, not deny-lists: a layer may import only the layers listed for it.
+A new module (`jobservice/helpers.py`, `jobservice/tools_helpers.py` ...) is refused until someone adds it on
+purpose, so a forbidden dependency cannot be hidden behind a new name.
 """
 
 from __future__ import annotations
@@ -36,9 +40,10 @@ HTTP = {"fastapi", "starlette", "flask", "django", "aiohttp", "uvicorn", "wsgire
 HTTP_CLIENT = {"urllib.request", "requests", "httpx", "urllib3"}
 
 CORE_FORBIDDEN = DATABASE | HTTP | HTTP_CLIENT
-API_FORBIDDEN = {"jobservice.tools", "jobservice.infrastructure", "jobservice.bootstrap"}
-APPLICATION_FORBIDDEN = {"jobservice.tools", "jobservice.infrastructure", "jobservice.bootstrap"}
+# Which of OUR modules each layer may import (everything else under `jobservice.` is refused).
 DOMAIN_ALLOWED = {"jobservice.domain", "jobservice.codes"}
+APPLICATION_ALLOWED = {"jobservice.application", "jobservice.domain", "jobservice.codes"}
+API_ALLOWED = {"jobservice.api", "jobservice.application", "jobservice.domain", "jobservice.codes"}
 
 
 # ---- reading imports ------------------------------------------------------------------------------------
@@ -101,6 +106,13 @@ def own(modules: Iterable[str]) -> set[str]:
     return {m for m in modules if matches(m, {"jobservice"})}
 
 
+def disallowed(modules: Iterable[str], allowed: Iterable[str]) -> list[str]:
+    """Our own modules that are NOT in the allow-list. Bare "jobservice" (from `from jobservice import codes`)
+    is skipped: the submodule itself is checked as `jobservice.codes`."""
+    allowed = set(allowed)
+    return sorted(m for m in own(modules) if m != "jobservice" and not matches(m, allowed))
+
+
 # ---- the rules ------------------------------------------------------------------------------------------
 CORE_FILES = sorted(
     p for layer in ("domain", "application", "tools") for p in (SRC / layer).rglob("*.py")
@@ -140,14 +152,14 @@ def test_no_third_party_runtime_dependency():
 
 def test_domain_imports_nothing_from_other_layers():
     for path in (SRC / "domain").rglob("*.py"):
-        # "jobservice" itself appears for `from jobservice import codes`; the submodule is checked as jobservice.codes
-        bad = sorted(m for m in own(imports_of(path)) if m != "jobservice" and not matches(m, DOMAIN_ALLOWED))
+        bad = disallowed(imports_of(path), DOMAIN_ALLOWED)
         assert not bad, (path.name, bad)
 
 
 @pytest.mark.parametrize("path", sorted((SRC / "application").rglob("*.py")), ids=lambda p: p.name)
 def test_application_does_not_know_tools_or_infrastructure(path):
-    bad = offending(own(imports_of(path)), APPLICATION_FORBIDDEN)
+    """The application layer imports only itself, the domain and codes — no Tool, no storage, no wiring."""
+    bad = disallowed(imports_of(path), APPLICATION_ALLOWED)
     assert not bad, (path.name, bad)
 
 
@@ -160,7 +172,7 @@ def test_dispatcher_source_names_no_concrete_tool():
 @pytest.mark.parametrize("path", sorted((SRC / "api").rglob("*.py")), ids=lambda p: p.name)
 def test_api_is_a_thin_layer_over_the_application(path):
     """p4.md item 1: the API only talks to the application layer; it knows no Tool and no SQL."""
-    bad = offending(own(imports_of(path)), API_FORBIDDEN)
+    bad = disallowed(imports_of(path), API_ALLOWED)
     assert not bad, (path.name, bad)
 
 
@@ -198,11 +210,49 @@ def test_resolve_imports_returns_full_module_paths(module, is_package, source, e
         "from jobservice import infrastructure",
         "from jobservice import bootstrap",
         "import jobservice.tools.unit_converter",
+        # names that only START like an allowed or forbidden layer, and brand-new modules
+        "import jobservice.toolsx",
+        "from jobservice.tools_helpers import X",
+        "from jobservice.infrastructure_utils import X",
+        "import jobservice.bootstrapping",
+        "from jobservice import helpers",
+        "from ..helpers import X",
+        "import jobservice.server",
     ],
 )
 def test_api_rule_catches_every_import_form(source):
     imports = resolve_imports(source, "jobservice.api.app")
-    assert offending(own(imports), API_FORBIDDEN), source
+    assert disallowed(imports, API_ALLOWED), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ..tools import unit_converter",
+        "from jobservice import infrastructure",
+        "import jobservice.toolsx",
+        "from jobservice.helpers import X",
+        "from jobservice.api.dto import job_to_dto",  # the application must not know the HTTP layer either
+    ],
+)
+def test_application_rule_catches_every_import_form(source):
+    imports = resolve_imports(source, "jobservice.application.dispatcher")
+    assert disallowed(imports, APPLICATION_ALLOWED), source
+
+
+@pytest.mark.parametrize(
+    ("module", "source"),
+    [
+        ("jobservice.api.app", "from jobservice.application.dispatcher import Dispatcher"),
+        ("jobservice.api.app", "from .dto import job_to_dto"),
+        ("jobservice.api.app", "from jobservice import codes"),
+        ("jobservice.application.dispatcher", "from .registry import Registry"),
+        ("jobservice.application.ports", "from jobservice.domain.job import Job"),
+    ],
+)
+def test_allowed_imports_pass(module, source):
+    allowed = API_ALLOWED if module.startswith("jobservice.api") else APPLICATION_ALLOWED
+    assert not disallowed(resolve_imports(source, module), allowed), source
 
 
 @pytest.mark.parametrize(
