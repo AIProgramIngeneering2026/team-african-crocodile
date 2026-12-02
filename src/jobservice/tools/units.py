@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Iterable
+import re
 
 LENGTH = "length"
 MASS = "mass"
@@ -68,9 +69,14 @@ DEFAULT_UNITS: tuple[Unit, ...] = (
 DIMENSION_HINTS = {LENGTH: "cm/ft", MASS: "g/lb", TEMPERATURE: "C/F"}
 
 
+_SPACE_AFTER_DEGREE = re.compile(r"°\s+")
+
+
 def _normalise(text: str) -> str:
-    text = text.replace("˚", "°")  # ring above (˚) looks like a degree sign
-    return "".join(text.split()).casefold()  # "° F" -> "°f", "KM" -> "km"
+    """Forgiving about case and the edges, strict inside: "m m" must NOT become "mm" (a different unit)."""
+    text = text.replace("˚", "°").strip()  # ring above (˚) looks like a degree sign; " km " -> "km"
+    text = _SPACE_AFTER_DEGREE.sub("°", text)  # "° F" -> "°F" is the only accepted inner space
+    return text.casefold()  # "KM" -> "km"
 
 
 class UnitRegistry:
