@@ -130,6 +130,7 @@ curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"data
 | `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` |
 | `src/jobservice/tools/` | Tool `convert_unit` и `transform_text` |
 | `src/jobservice/bootstrap.py` | Точка сборки: Tool, репозиторий, Dispatcher, приложение |
+| `docs/testing.md` | Стратегия тестирования: пирамида, двойники, критичные сценарии, пороги покрытия |
 | `tests/` | Тесты; `test_api.py` — путь и ошибки, `test_contract_openapi.py` — сверка с контрактом, `test_storage.py` — хранение, транзакции, перезапуск, гонки, `test_migrations.py`, `test_violations_n40_n49.py` — Н40–Н49, `test_villainies.py` — З1–З6 |
 
 Решения: [ADR-0006](docs/adr/0006-sqlite-storage-migrations-and-stdlib-http.md) — хранилище, миграции, транзакции, HTTP.
