@@ -2,3 +2,4 @@ pytest>=8
 PyYAML>=6        # tests read docs/api/openapi.yaml
 jsonschema>=4.18 # tests validate every API response against openapi.yaml
 coverage[toml]>=7.4  # line + branch coverage, thresholds in pyproject.toml (docs/testing.md)
+pytest-randomly>=3.15 # shuffles test order on every run: tests must not depend on each other

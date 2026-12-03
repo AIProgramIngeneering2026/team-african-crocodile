@@ -56,8 +56,11 @@
 
 ```bash
 python -m pip install -r requirements-dev.txt   # один раз
-python -m pytest                                # все тесты (≈ 3 с)
+python -m pytest                                # все тесты (≈ 3 с), в случайном порядке
 ```
+Порядок тестов при каждом запуске перемешивает `pytest-randomly`, seed печатается в первой строке вывода.
+Повторить прогон с тем же порядком: `python -m pytest --randomly-seed=<seed>`. Без перемешивания:
+`python -m pytest -p no:randomly`.
 
 То же через Makefile: `make install`, затем `make test`.
 
