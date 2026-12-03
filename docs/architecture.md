@@ -95,6 +95,27 @@ takes no part in handling a request.
 | **SqliteJobRepository** | Storing and loading Jobs; unique constraint on the idempotency key; Job row + history record in one transaction (ADR-0006). Schema only from numbered SQL migrations (`infrastructure/migrator.py`, `python -m jobservice migrate`). | SQL, table layout, the DBMS (SQLite -> PostgreSQL). |
 | **Health check** | `GET /health`: process is up and the database answers. | How the database is checked. |
 
+### Allowed dependencies between modules
+
+Arrows in the component diagram point in one direction only. The table says what each module may import;
+anything under `jobservice.` that is not listed is refused. Enforced by `tests/test_core_boundaries.py` (ADR-0001).
+
+| Module | May import from our code | May use from outside (standard library) | Must not import | Checked by test |
+|---|---|---|---|---|
+| `domain/` | `domain`, `codes` | plain stdlib (`datetime`, `enum`, …) | everything else of ours; database, HTTP server, HTTP client |  allow-list + core rule |
+| `application/` (Dispatcher, Registry, ports, Tool contract) | `application`, `domain`, `codes` | plain stdlib (`hashlib`, `json`, `uuid`, …) | `api`, `tools`, `infrastructure`, `bootstrap`, `server`; database, HTTP server, HTTP client |  allow-list + core rule |
+| `tools/` | `tools`, `application` (Tool contract), `codes` | plain stdlib (`decimal`, `unicodedata`, …) | database, HTTP server, HTTP client |  core rule (own-module list not checked yet) |
+| `api/` | `api`, `application`, `domain`, `codes` | plain stdlib; it receives HTTP from `server.py` as WSGI | `tools`, `infrastructure`, `bootstrap`; database, HTTP client |  allow-list + edge rule |
+| `infrastructure/` (repositories, migrator, future `OpenWeatherMapAdapter`) | `infrastructure`, `application` (ports), `domain`, `codes` | `sqlite3`; HTTP client (`urllib.request`) for the adapter only | `api`, `tools`, `bootstrap`; HTTP server |  edge rule (own-module list not checked yet) |
+| `server.py` | `bootstrap` | `wsgiref`, `socketserver` | database, HTTP client |  edge rule |
+| `bootstrap.py` (composition root) | everything: it is the only module that knows every concrete class | — | database, HTTP server, HTTP client directly (only through the classes it wires) |  edge rule |
+| `__main__.py` (CLI) | `server`, `infrastructure` (migrator) | `argparse`, `sys` | database, HTTP server, HTTP client directly |  edge rule |
+| `codes.py` | nothing of ours | — | everything; database, HTTP server, HTTP client |  core rule |
+
+*"Core rule": no database, HTTP server or HTTP client. "Edge rule": the database only in `infrastructure/`, the HTTP
+server only in `api/` and `server.py`, HTTP clients only in `infrastructure/`. "Allow-list": only the listed modules
+of our own.*
+
 
 ## 3. Job state diagram
 

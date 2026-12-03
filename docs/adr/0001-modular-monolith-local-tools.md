@@ -21,6 +21,22 @@ Build **one application process** (Python, FastAPI) with internal module boundar
 at startup. OpenWeatherMap is reached only through `OpenWeatherMapAdapter`, which implements the `WeatherProvider`
 port. The database runs as a separate container (SQLite during prototyping, PostgreSQL from Practice 7).
 
+**Dependency rules** (the allowed directions of the arrows above; full table in
+[architecture.md, "Allowed dependencies"](../architecture.md#allowed-dependencies-between-modules)):
+
+1. Each layer imports only the modules listed for it: `domain` → `domain`, `codes`;
+   `application` → `application`, `domain`, `codes`; `api` → `api`, `application`, `domain`, `codes`.
+   `application` does not know `api`, `tools`, `infrastructure` or the composition root (`bootstrap`).
+2. Database drivers (`sqlite3` …) and **HTTP clients** (`urllib.request`, `requests`, `httpx`, `urllib3`)
+   are used only in `infrastructure/` — the `OpenWeatherMapAdapter` lives there. `urllib.parse` is not a client and
+   is allowed everywhere.
+3. The HTTP server (`wsgiref`, `http`) is used only in `api/` and `server.py`.
+4. A new module is not allowed by default: using it from `api/` or `application/` means adding it to the allow-list
+   in `tests/test_core_boundaries.py` in a reviewed commit.
+
+These rules are checked automatically by `tests/test_core_boundaries.py` (imports are resolved to full module paths,
+including relative imports).
+
 ## Alternatives considered
 
 | Alternative | Why not now |
@@ -35,8 +51,9 @@ port. The database runs as a separate container (SQLite during prototyping, Post
 - **+** Provider changes are local to the adapter; the WeatherTool is tested with a fake provider.
 - **−** Common release: a change to any Tool redeploys the whole service.
 - **−** Common resources: a slow weather request occupies a worker of the same process.
-- **−** Boundaries are kept only by discipline (imports are checked in review); nothing physically prevents a
-  module from importing another one's internals.
+  - **−** Boundaries are not physical (one process, one package): they are kept by `tests/test_core_boundaries.py`,
+  which reads the imports of every module. Imports built at runtime (`importlib.import_module("…")`) are not seen
+  by the test and are left to review.
 
 ## Revisit when
 
