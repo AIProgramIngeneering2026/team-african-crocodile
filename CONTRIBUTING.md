@@ -28,3 +28,20 @@ A work item is Done only when all six conditions are satisfied:
 |Review	|Significant questions resolved; consequences reviewed by affected owners.	|Review by module owners, API owner, UI owner, data owner as needed.|
 |Docs and Data	|MR description, contracts, and necessary DB migrations are in agreed state.	|Updated MR, contract docs, migration scripts, or explicit “no migration needed.”|
 |Integration	|Change is accepted into main; team retains responsibility after acceptance.	|Merged to main; post-merge ownership acknowledged.|
+
+### Защита main (практика 5, пункт 5.5)
+
+Каждый PR проверяет workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) (проверка `tests`):
+тесты в случайном порядке под coverage.py, затем пороги покрытия: весь пакет ≥ 85 %, `domain/job.py` и
+`application/dispatcher.py` ≥ 90 %. Отчёт о покрытии лежит в артефакте `coverage-report` каждого запуска.
+
+Чтобы красная проверка блокировала merge, владелец репозитория один раз настраивает правило для `main`
+(GitHub → Settings → Branches → Add branch ruleset / Branch protection rule):
+
+- **Require a pull request before merging**, 1 approval; **Dismiss stale pull request approvals when new commits
+  are pushed**: одобрение относится к конкретному коммиту (лекция 105);
+- **Require status checks to pass before merging** → проверка **`tests`**; **Require branches to be up to date
+  before merging**: проверяется результат слияния с текущим `main`, а не устаревшая ветка;
+- запрет force push и удаления `main`.
+
+Проверить правило можно так: PR с заведомо падающим тестом должен показать «Merging is blocked».

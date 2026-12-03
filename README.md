@@ -56,10 +56,27 @@
 
 ```bash
 python -m pip install -r requirements-dev.txt   # один раз
-python -m pytest                                # все тесты (≈ 3 с)
+python -m pytest                                # все тесты (≈ 3 с), в случайном порядке
 ```
+Порядок тестов при каждом запуске перемешивает `pytest-randomly`, seed печатается в первой строке вывода.
+Повторить прогон с тем же порядком: `python -m pytest --randomly-seed=<seed>`. Без перемешивания:
+`python -m pytest -p no:randomly`.
 
 То же через Makefile: `make install`, затем `make test`.
+
+### Покрытие кода
+
+```bash
+python -m coverage run -m pytest      # тесты под coverage.py: строки и ветви
+python -m coverage report             # отчёт; падает, если покрытие пакета < 85 %
+python -m coverage report --include="src/jobservice/domain/job.py,src/jobservice/application/dispatcher.py" --fail-under=90
+python -m coverage html               # htmlcov/index.html — какие строки и ветви не покрыты
+```
+
+Или одной командой: `make coverage`. Пороги: весь пакет ≥ 85 %, критичные модули ≥ 90 %.
+
+В CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) те же команды выполняются на каждом PR;
+красная проверка `tests` блокирует merge (правило защиты `main` — в [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ### Сервис
 
@@ -113,6 +130,7 @@ curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"data
 | `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` |
 | `src/jobservice/tools/` | Tool `convert_unit` и `transform_text` |
 | `src/jobservice/bootstrap.py` | Точка сборки: Tool, репозиторий, Dispatcher, приложение |
+| `docs/testing.md` | Стратегия тестирования: пирамида, двойники, критичные сценарии, пороги покрытия |
 | `tests/` | Тесты; `test_api.py` — путь и ошибки, `test_contract_openapi.py` — сверка с контрактом, `test_storage.py` — хранение, транзакции, перезапуск, гонки, `test_migrations.py`, `test_violations_n40_n49.py` — Н40–Н49, `test_villainies.py` — З1–З6 |
 
 Решения: [ADR-0006](docs/adr/0006-sqlite-storage-migrations-and-stdlib-http.md) — хранилище, миграции, транзакции, HTTP.

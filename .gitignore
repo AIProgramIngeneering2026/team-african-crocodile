@@ -8,3 +8,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 var/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/

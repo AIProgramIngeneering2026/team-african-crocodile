@@ -1,4 +1,4 @@
-.PHONY: install test migrate run status
+.PHONY: install test coverage migrate run status
 
 export PYTHONPATH := src
 JOBSERVICE_DB ?= var/jobservice.db
@@ -9,6 +9,14 @@ install:
 
 test:
 	python -m pytest
+
+# Line + branch coverage; fails below the thresholds of docs/testing.md (the same commands run in CI).
+CRITICAL := src/jobservice/domain/job.py,src/jobservice/application/dispatcher.py
+coverage:
+	python -m coverage run -m pytest
+	python -m coverage report
+	python -m coverage report --include="$(CRITICAL)" --fail-under=90
+	python -m coverage html	
 
 migrate:
 	python -m jobservice migrate

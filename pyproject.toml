@@ -10,12 +10,31 @@ requires-python = ">=3.10"
 dependencies = []  # the service needs nothing outside the standard library (ADR-0006)
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "PyYAML>=6", "jsonschema>=4.18"]
+dev = ["pytest>=8", "PyYAML>=6", "jsonschema>=4.18", "coverage[toml]>=7.4", "pytest-randomly>=3.15"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
 addopts = "-q"
+
+# Coverage (Practice 5, docs/testing.md section 4): `make coverage` locally, the same gates in CI.
+[tool.coverage.run]
+source_pkgs = ["jobservice"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+precision = 1
+exclude_also = [
+    "^\\s*\\.\\.\\.$",          # bodies of Protocol methods (application/tool.py)
+    "if TYPE_CHECKING:",
+]
+
+[tool.coverage.html]
+directory = "htmlcov"
+
 
 [project.scripts]
 jobservice = "jobservice.__main__:main"
