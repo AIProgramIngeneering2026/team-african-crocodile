@@ -61,6 +61,17 @@ python -m pytest                                # все тесты (≈ 3 с)
 
 То же через Makefile: `make install`, затем `make test`.
 
+### Покрытие кода
+
+```bash
+python -m coverage run -m pytest      # тесты под coverage.py: строки и ветви
+python -m coverage report             # отчёт; падает, если покрытие пакета < 85 %
+python -m coverage report --include="src/jobservice/domain/job.py,src/jobservice/application/dispatcher.py" --fail-under=90
+python -m coverage html               # htmlcov/index.html — какие строки и ветви не покрыты
+```
+
+Или одной командой: `make coverage`. Пороги: весь пакет ≥ 85 %, критичные модули ≥ 90 %.
+
 ### Сервис
 
 ```bash
