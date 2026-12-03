@@ -75,6 +75,9 @@ python -m coverage html               # htmlcov/index.html — какие стр
 
 Или одной командой: `make coverage`. Пороги: весь пакет ≥ 85 %, критичные модули ≥ 90 %.
 
+В CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) те же команды выполняются на каждом PR;
+красная проверка `tests` блокирует merge (правило защиты `main` — в [CONTRIBUTING.md](CONTRIBUTING.md)).
+
 ### Сервис
 
 ```bash
