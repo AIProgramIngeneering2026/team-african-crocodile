@@ -52,6 +52,28 @@ _TOOL_CRASH_MESSAGE = "The operation failed unexpectedly. Use the correlation id
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
+def survives_json(value: Any) -> bool:
+    """True if `value` comes back from JSON unchanged, value AND type, the way the repository stores it.
+
+    Rejects what json cannot write (Decimal, set, NaN, objects) and what it would silently change
+    (tuple -> list, int key -> str key): the stored Job must be the Job the Tool produced (task 5.6).
+    """
+    try:
+        loaded = json.loads(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return _same(loaded, value)
+
+
+def _same(loaded: Any, value: Any) -> bool:
+    if type(loaded) is not type(value):
+        return False
+    if isinstance(value, dict):
+        return loaded.keys() == value.keys() and all(_same(loaded[k], v) for k, v in value.items())
+    if isinstance(value, list):
+        return len(loaded) == len(value) and all(_same(a, b) for a, b in zip(loaded, value))
+    return loaded == value
+
 
 @dataclass(frozen=True)
 class SubmitOutcome:
@@ -203,9 +225,9 @@ class Dispatcher:
 
     def _finish(self, job: Job, tool: Tool, outcome: Any) -> None:
         now = self._clock()
-        if not isinstance(outcome, ToolResult):
+        if not isinstance(outcome, ToolResult) or not self._storable(outcome):
             logger.error(
-                "tool broke the contract: execute() returned %r",
+                "tool broke the contract: execute() returned %r that is not a JSON ToolResult",
                 type(outcome).__name__,
                 extra={"job_id": job.id, "correlation_id": job.correlation_id, "tool": tool.version},
             )
@@ -218,3 +240,12 @@ class Dispatcher:
             err = outcome.error
             details = dict(err.details) if err.details is not None else None
             job.fail(JobError(err.code, err.message, details), now)
+
+    @staticmethod
+    def _storable(outcome: ToolResult) -> bool:
+        """data / error.details must be JSON values (tool-contract.md section 2), else the final save fails."""
+        if outcome.ok:
+            return survives_json(dict(outcome.data or {}))
+        details = outcome.error.details if outcome.error is not None else None
+        return details is None or survives_json(dict(details))
+

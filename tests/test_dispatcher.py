@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from helpers import FakeTool, crashing, failing, new_job
@@ -18,6 +20,7 @@ from jobservice.application import (
     ToolContractViolation,
     ToolResult,
     UnknownOperation,
+    ToolError
 )
 from jobservice.application.dispatcher import request_hash
 from jobservice.domain import JobStatus
@@ -137,6 +140,28 @@ def test_tool_returning_garbage_becomes_job_error(repo, clock, garbage):
     d = make(FakeTool(behaviour=lambda p: garbage), repo, clock)
     job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
     assert job.status is JobStatus.ERROR and job.error.code == codes.TOOL_INTERNAL_ERROR
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        ToolResult.success({"value": Decimal("1.5")}),
+        ToolResult.success({"value": float("nan")}),
+        ToolResult.success({"value": {1, 2}}),
+        ToolResult.success({"value": (1, 2)}),
+        ToolResult.success({1: "int key"}),
+        ToolResult.failure(ToolError("SOMETHING_FAILED", "it failed", {"at": object()})),
+    ],
+    ids=["decimal", "nan", "set", "tuple", "int-key", "error-details-object"],
+)
+def test_tool_output_that_is_not_json_becomes_job_error_and_is_stored(repo, clock, outcome):
+    # Arrange: storage keeps results as JSON; a value that does not survive JSON unchanged breaks the contract
+    d = make(FakeTool(behaviour=lambda p: outcome), repo, clock)
+    # Act
+    job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
+    # Assert: the same answer on both repositories, and the Job is final, not stuck in `running`
+    assert job.status is JobStatus.ERROR and job.error.code == codes.TOOL_INTERNAL_ERROR
+    stored = repo.get(job.id)
+    assert stored.status is JobStatus.ERROR and stored.error.code == codes.TOOL_INTERNAL_ERROR
 
 
 def test_tool_cannot_change_the_stored_params(repo, clock):

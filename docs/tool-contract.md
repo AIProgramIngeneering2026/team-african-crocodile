@@ -82,7 +82,7 @@ class Registry:
 | **Input of `validate`** | `params` exactly as in the request body (`dict` from JSON). Can be anything — the Tool must not trust types. |
 | **Output of `validate`** | Normalised params: defaults applied (`precision = 3`, `units = metric`, `profile = title-basic-v1`), unit aliases canonicalised (`°F` -> `F`), generated `experiment_id` when missing. These normalised params are what is saved in `Job.params`. |
 | **Input of `execute`** | Normalised params + `ToolContext` (correlation id for logs, time budget). |
-| **Output of `execute`** | `ToolResult.success(data)` — `data` matches `ConversionResult` / `WeatherResult` / `TextResult` in `openapi.yaml`; or `ToolResult.failure(ToolError)`. |
+| **Output of `execute`** | `ToolResult.success(data)` — `data` matches `ConversionResult` / `WeatherResult` / `TextResult` in `openapi.yaml`; or `ToolResult.failure(ToolError)` `data` and `ToolError.details` contain **only JSON values** (`dict` with `str` keys, `list`, `str`, `int`, finite `float`, `bool`, `None`) that come back from JSON unchanged — no `Decimal`, `set`, `tuple`, `NaN`. Otherwise the Dispatcher fails the Job with `TOOL_INTERNAL_ERROR` (practice 5, task 5.6). |
 | **Exceptions** | `validate` may raise only `ParamsInvalid`. `execute` should not raise; if it does, the Dispatcher catches it, logs the stack trace and fails the Job with `TOOL_INTERNAL_ERROR` (message without internal details). |
 
 Rules for every Tool:
