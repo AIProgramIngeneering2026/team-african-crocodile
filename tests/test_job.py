@@ -188,6 +188,8 @@ def test_restore_brings_back_a_valid_state_without_running_commands():
         {"status": "running", "result": None, "finished_at": None, "started_at": None},
         {"status": "created", "result": None, "finished_at": None},  # created but started
         {"status": "paid"},                                           # unknown state
+        {"started_at": None},                                         # done but never running (Z5, 5.6)
+
     ],
 )
 def test_restore_refuses_a_damaged_row(over):

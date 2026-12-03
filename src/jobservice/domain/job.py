@@ -167,8 +167,9 @@ class Job:
             raise ValueError(f"stored Job {job_id}: finished_at must be set exactly when the Job is final")
         if status is JobStatus.CREATED and started_at is not None:
             raise ValueError(f"stored Job {job_id}: a created Job has no started_at")
-        if status is JobStatus.RUNNING and started_at is None:
-            raise ValueError(f"stored Job {job_id}: a running Job needs started_at")
+        if status in (JobStatus.RUNNING, JobStatus.DONE) and started_at is None:
+            # done is reachable only through running (Z5); an error may come from created (interrupt)
+            raise ValueError(f"stored Job {job_id}: a {status.value} Job needs started_at")
         if error is not None and not isinstance(error, JobError):
             raise TypeError("error must be a JobError")
         job._status = status
