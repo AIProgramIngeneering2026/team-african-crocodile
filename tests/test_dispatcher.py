@@ -173,6 +173,19 @@ def test_tool_cannot_change_the_stored_params(repo, clock):
     job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
     assert job.params == {"x": 1} and repo.get(job.id).params == {"x": 1}
 
+def test_tool_changing_its_returned_data_after_the_fact_does_not_change_the_job(repo, clock):
+    # Arrange: the Tool keeps a reference to the dict it returned (e.g. a cache entry)
+    shared = {"value": 1, "nested": {"unit": "F"}}
+    d = make(FakeTool(behaviour=lambda p: ToolResult.success(shared)), repo, clock)
+    job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
+    # Act
+    shared["value"] = 999
+    shared["nested"]["unit"] = "K"
+    # Assert
+    expected = {"value": 1, "nested": {"unit": "F"}}
+    assert job.result == expected and repo.get(job.id).result == expected
+
+
 
 def test_validate_returning_garbage_is_an_internal_error_and_stores_nothing(repo, clock):
     tool = FakeTool()
@@ -238,3 +251,28 @@ def test_repository_enforces_unique_key():
     with pytest.raises(DuplicateIdempotencyKey):
         repo.add(new_job(idempotency_key="same"))
 
+def test_parallel_insert_with_same_key_and_other_body_is_rejected_without_running_the_tool(clock):
+    # Arrange: a rival request with the same key but ANOTHER body wins the race between find_by_key and add
+    rival = new_job(("start", "complete"), idempotency_key="k1", request_hash=request_hash("fake", {"x": 2}))
+    repo = RacingRepository(rival)
+    tool = FakeTool()
+    d = make(tool, repo, clock)
+    # Act / Assert: the loser gets 409, not the rival's result
+    with pytest.raises(IdempotencyKeyReused) as info:
+        d.submit("fake", {"x": 1}, idempotency_key="k1")
+    assert info.value.details == {"existing_job_id": rival.id}
+    assert tool.execute_calls == 0 and len(repo) == 1
+
+
+def test_recovery_run_twice_changes_nothing_the_second_time(repo, clock):
+    # Arrange: a Job left `running` by a stopped process
+    stuck = new_job(("start",))
+    repo.add(stuck)
+    d = Dispatcher(Registry(), repo, clock=clock)
+    assert d.recover_interrupted() == [stuck.id]
+    history_before = repo.history(stuck.id)
+    # Act
+    second = d.recover_interrupted()
+    # Assert
+    assert second == [] and repo.history(stuck.id) == history_before
+    assert repo.get(stuck.id).error.code == codes.JOB_INTERRUPTED
