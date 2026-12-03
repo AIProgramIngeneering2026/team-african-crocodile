@@ -44,7 +44,8 @@ logger = logging.getLogger(__name__)
 Clock = Callable[[], datetime]
 
 DEFAULT_DEADLINE_S = 17.0  # longest Tool budget in tool-contract.md section 4.2
-_KEY_PATTERN = re.compile(r"^[\x21-\x7E]{1,128}$")
+# fullmatch, not match + "$": "$" also matches before a trailing "\n", so "key\n" would pass (5.6).
+_KEY_PATTERN = re.compile(r"[\x21-\x7E]{1,128}")
 _TOOL_CRASH_MESSAGE = "The operation failed unexpectedly. Use the correlation id when reporting it."
 
 
@@ -64,7 +65,7 @@ def check_idempotency_key(key: Any) -> str:
     Public so that the HTTP layer can apply the contract's order of checks (key before body parsing)
     with the same rule instead of a copy of it.
     """
-    if not isinstance(key, str) or not _KEY_PATTERN.match(key):
+    if not isinstance(key, str) or not _KEY_PATTERN.fullmatch(key):
         raise IdempotencyKeyRequired()
     return key
 

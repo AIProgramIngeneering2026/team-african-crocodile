@@ -32,7 +32,7 @@ class ApiResponse:
 
 def route_template(method: str, path: str) -> str | None:
     for route in ROUTES:
-        if route.method == method and route.pattern.match(path):
+        if route.method == method and route.pattern.fullmatch(path):  # same rule as the app
             return route.template
     return None
 

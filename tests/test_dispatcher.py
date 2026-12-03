@@ -79,6 +79,29 @@ def test_missing_or_invalid_idempotency_key(dispatcher, key):
         dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["a", "x" * 128, "!", "~", "550e8400-e29b-41d4-a716-446655440000"],
+    ids=["1-char", "128-chars", "lowest-visible-0x21", "highest-visible-0x7E", "uuid"],
+)
+def test_idempotency_key_on_the_allowed_boundary_is_accepted(dispatcher, key):
+    # Act
+    outcome = dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
+    # Assert
+    assert outcome.job.idempotency_key == key and not outcome.replayed
+
+@pytest.mark.parametrize(
+    "key",
+    ["k\n", "k\r\n", "\x7f", "k\x00", "a\tb", " k"],
+    ids=["trailing-LF", "trailing-CRLF", "DEL-0x7F", "NUL", "tab", "leading-space"],
+)
+def test_idempotency_key_with_invisible_character_is_rejected_and_nothing_is_stored(dispatcher, repo, key):
+    # Act / Assert
+    with pytest.raises(IdempotencyKeyRequired):
+        dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
+    assert len(repo) == 0
+
+
 @pytest.mark.parametrize(("operation", "params"), [(None, {}), ("", {}), ("fake", []), ("fake", "x"), ("fake", {"x": object()})])
 def test_malformed_envelope(dispatcher, operation, params):
     with pytest.raises(MalformedRequest):
