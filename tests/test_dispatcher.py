@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from helpers import FakeTool, crashing, failing, new_job
@@ -18,6 +20,7 @@ from jobservice.application import (
     ToolContractViolation,
     ToolResult,
     UnknownOperation,
+    ToolError
 )
 from jobservice.application.dispatcher import request_hash
 from jobservice.domain import JobStatus
@@ -79,6 +82,29 @@ def test_missing_or_invalid_idempotency_key(dispatcher, key):
         dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["a", "x" * 128, "!", "~", "550e8400-e29b-41d4-a716-446655440000"],
+    ids=["1-char", "128-chars", "lowest-visible-0x21", "highest-visible-0x7E", "uuid"],
+)
+def test_idempotency_key_on_the_allowed_boundary_is_accepted(dispatcher, key):
+    # Act
+    outcome = dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
+    # Assert
+    assert outcome.job.idempotency_key == key and not outcome.replayed
+
+@pytest.mark.parametrize(
+    "key",
+    ["k\n", "k\r\n", "\x7f", "k\x00", "a\tb", " k"],
+    ids=["trailing-LF", "trailing-CRLF", "DEL-0x7F", "NUL", "tab", "leading-space"],
+)
+def test_idempotency_key_with_invisible_character_is_rejected_and_nothing_is_stored(dispatcher, repo, key):
+    # Act / Assert
+    with pytest.raises(IdempotencyKeyRequired):
+        dispatcher.submit("fake", {"x": 1}, idempotency_key=key)
+    assert len(repo) == 0
+
+
 @pytest.mark.parametrize(("operation", "params"), [(None, {}), ("", {}), ("fake", []), ("fake", "x"), ("fake", {"x": object()})])
 def test_malformed_envelope(dispatcher, operation, params):
     with pytest.raises(MalformedRequest):
@@ -115,6 +141,28 @@ def test_tool_returning_garbage_becomes_job_error(repo, clock, garbage):
     job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
     assert job.status is JobStatus.ERROR and job.error.code == codes.TOOL_INTERNAL_ERROR
 
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        ToolResult.success({"value": Decimal("1.5")}),
+        ToolResult.success({"value": float("nan")}),
+        ToolResult.success({"value": {1, 2}}),
+        ToolResult.success({"value": (1, 2)}),
+        ToolResult.success({1: "int key"}),
+        ToolResult.failure(ToolError("SOMETHING_FAILED", "it failed", {"at": object()})),
+    ],
+    ids=["decimal", "nan", "set", "tuple", "int-key", "error-details-object"],
+)
+def test_tool_output_that_is_not_json_becomes_job_error_and_is_stored(repo, clock, outcome):
+    # Arrange: storage keeps results as JSON; a value that does not survive JSON unchanged breaks the contract
+    d = make(FakeTool(behaviour=lambda p: outcome), repo, clock)
+    # Act
+    job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
+    # Assert: the same answer on both repositories, and the Job is final, not stuck in `running`
+    assert job.status is JobStatus.ERROR and job.error.code == codes.TOOL_INTERNAL_ERROR
+    stored = repo.get(job.id)
+    assert stored.status is JobStatus.ERROR and stored.error.code == codes.TOOL_INTERNAL_ERROR
+
 
 def test_tool_cannot_change_the_stored_params(repo, clock):
     def mutate(params):
@@ -124,6 +172,19 @@ def test_tool_cannot_change_the_stored_params(repo, clock):
     d = make(FakeTool(behaviour=mutate), repo, clock)
     job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
     assert job.params == {"x": 1} and repo.get(job.id).params == {"x": 1}
+
+def test_tool_changing_its_returned_data_after_the_fact_does_not_change_the_job(repo, clock):
+    # Arrange: the Tool keeps a reference to the dict it returned (e.g. a cache entry)
+    shared = {"value": 1, "nested": {"unit": "F"}}
+    d = make(FakeTool(behaviour=lambda p: ToolResult.success(shared)), repo, clock)
+    job = d.submit("fake", {"x": 1}, idempotency_key="k1").job
+    # Act
+    shared["value"] = 999
+    shared["nested"]["unit"] = "K"
+    # Assert
+    expected = {"value": 1, "nested": {"unit": "F"}}
+    assert job.result == expected and repo.get(job.id).result == expected
+
 
 
 def test_validate_returning_garbage_is_an_internal_error_and_stores_nothing(repo, clock):
@@ -190,3 +251,28 @@ def test_repository_enforces_unique_key():
     with pytest.raises(DuplicateIdempotencyKey):
         repo.add(new_job(idempotency_key="same"))
 
+def test_parallel_insert_with_same_key_and_other_body_is_rejected_without_running_the_tool(clock):
+    # Arrange: a rival request with the same key but ANOTHER body wins the race between find_by_key and add
+    rival = new_job(("start", "complete"), idempotency_key="k1", request_hash=request_hash("fake", {"x": 2}))
+    repo = RacingRepository(rival)
+    tool = FakeTool()
+    d = make(tool, repo, clock)
+    # Act / Assert: the loser gets 409, not the rival's result
+    with pytest.raises(IdempotencyKeyReused) as info:
+        d.submit("fake", {"x": 1}, idempotency_key="k1")
+    assert info.value.details == {"existing_job_id": rival.id}
+    assert tool.execute_calls == 0 and len(repo) == 1
+
+
+def test_recovery_run_twice_changes_nothing_the_second_time(repo, clock):
+    # Arrange: a Job left `running` by a stopped process
+    stuck = new_job(("start",))
+    repo.add(stuck)
+    d = Dispatcher(Registry(), repo, clock=clock)
+    assert d.recover_interrupted() == [stuck.id]
+    history_before = repo.history(stuck.id)
+    # Act
+    second = d.recover_interrupted()
+    # Assert
+    assert second == [] and repo.history(stuck.id) == history_before
+    assert repo.get(stuck.id).error.code == codes.JOB_INTERRUPTED

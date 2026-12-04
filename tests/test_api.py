@@ -149,6 +149,23 @@ def test_unknown_route_404_and_wrong_method_405(api):
     assert r.header("Allow") == "GET"
 
 
+
+@pytest.mark.parametrize("path", ["/health\n", "/jobs\n"], ids=["health-LF", "jobs-LF"])
+def test_route_with_trailing_newline_in_path_is_unknown_route_404(api, path):
+    # Arrange: "%0A" at the end of a URL arrives in PATH_INFO as a real "\n"
+    # Act
+    r = api.request("GET", path)
+    # Assert
+    assert_error(r, 404, codes.ROUTE_NOT_FOUND)
+
+
+def test_correlation_id_with_trailing_newline_is_replaced(api):
+    # Act
+    r = api.request("GET", "/health", headers={"X-Correlation-Id": "req-42\n"})
+    # Assert
+    assert r.header("X-Correlation-Id") != "req-42\n" and len(r.header("X-Correlation-Id")) == 12
+
+
 # ---- 5xx: no stack trace, no paths, no SQL ------------------------------------------------------------
 class ExplodingDispatcher:
     def submit(self, *a, **kw):

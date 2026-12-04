@@ -122,6 +122,39 @@ def test_interrupt_records_job_interrupted():
     assert job.error.code == codes.JOB_INTERRUPTED
     assert job.error.details == {"interrupted_in": "running"}
 
+# ---- Practice 5: wrong arguments to Job and JobError are refused, nothing changes ----------------------
+@pytest.mark.parametrize("missing", ["job_id", "operation"])
+def test_job_constructor_with_empty_required_field_raises_value_error(missing):
+    # Arrange
+    fields = dict(job_id="j", operation="op", params={}, idempotency_key="k", request_hash="h",
+                  tool_version="op/1", correlation_id="c", created_at=StepClock()())
+    fields[missing] = ""
+    # Act / Assert
+    with pytest.raises(ValueError, match=missing):
+        Job(**fields)
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [("", "m"), (None, "m"), (42, "m"), ("X", None), ("X", 42)],
+    ids=["empty-code", "no-code", "int-code", "no-message", "int-message"],
+)
+def test_job_error_with_invalid_code_or_message_raises_value_error(code, message):
+    # Act / Assert
+    with pytest.raises(ValueError):
+        JobError(code, message)
+
+
+def test_fail_with_non_job_error_raises_type_error_and_changes_nothing():
+    # Arrange
+    job = new_job(("start",))
+    before = snapshot(job)
+    # Act
+    with pytest.raises(TypeError):
+        job.fail({"code": "X", "message": "x"}, StepClock()())  # type: ignore[arg-type]
+    # Assert
+    assert snapshot(job) == before
+
 
 # ---- Job.restore (Practice 4): a stored Job comes back only if it keeps the invariants -----------------
 from datetime import datetime, timezone  # noqa: E402
@@ -155,8 +188,18 @@ def test_restore_brings_back_a_valid_state_without_running_commands():
         {"status": "running", "result": None, "finished_at": None, "started_at": None},
         {"status": "created", "result": None, "finished_at": None},  # created but started
         {"status": "paid"},                                           # unknown state
+        {"started_at": None},                                         # done but never running (Z5, 5.6)
+
     ],
 )
 def test_restore_refuses_a_damaged_row(over):
     with _pytest.raises(ValueError):
         _restore(**over)
+
+def test_restore_with_error_that_is_not_job_error_raises_type_error():
+    # Arrange: an error row loaded as a plain dict instead of a JobError
+    damaged = {"code": "X", "message": "x"}
+    # Act / Assert
+    with _pytest.raises(TypeError):
+        _restore(status="error", result=None, error=damaged)
+

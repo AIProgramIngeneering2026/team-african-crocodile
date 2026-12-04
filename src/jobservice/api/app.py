@@ -141,7 +141,7 @@ class JobServiceApp:
     def _dispatch(self, method: str, path: str, environ: dict[str, Any], correlation_id: str) -> Response:
         allowed: list[str] = []
         for route in ROUTES:
-            match = route.pattern.match(path)
+            match = route.pattern.fullmatch(path)  # not match: "$" also matches before a trailing "\n"
             if not match:
                 continue
             if route.method == method:
@@ -259,7 +259,7 @@ class JobServiceApp:
     @staticmethod
     def _correlation_id(environ: Mapping[str, Any]) -> str:
         supplied = environ.get("HTTP_X_CORRELATION_ID")
-        if isinstance(supplied, str) and _CORRELATION_ID.match(supplied):
+        if isinstance(supplied, str) and _CORRELATION_ID.fullmatch(supplied):
             return supplied
         return uuid.uuid4().hex[:12]  # invalid or missing -> our own; never echo arbitrary input to logs
 
