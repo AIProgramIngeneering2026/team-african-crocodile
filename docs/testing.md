@@ -12,8 +12,10 @@
 | **Архитектурные (статические)** | ядро не импортирует фреймворк и драйвер БД; коды ошибок ядра есть в контракте | `test_core_boundaries.py`, `test_contract_consistency.py` | ≈ 21 % |
 | **Интеграционные** | API + настоящая SQLite во временном файле; миграции; транзакции; идемпотентность; единый формат ошибок; сверка ответов с `openapi.yaml`; те же тесты Dispatcher/Tool/злодейств на SQLite (вариант `sqlite`) | `test_api.py`, `test_contract_openapi.py`, `test_storage.py`, `test_migrations.py`, `test_violations_n40_n49.py`, `test_bootstrap.py` | ≈ 41 % |
 | **E2E** | сервер на настоящем сокете: `POST /jobs` → `GET /jobs/{id}` → результат | `test_api_server.py` | < 1 % |
+| **Интеграционные с внешним сервисом** (практика 6) | наш код против управляемого fake OpenWeatherMap по настоящему сокету: успешный ответ, контракт ответа, ошибочные данные, таймауты, повторы | `tests/integration/` (`make test-integration`) | — ** |
 
 \* Из 450 тестов на 2026-12-03 (параметризованные случаи считаются отдельно).
+\*\* Уровень добавлен на практике 6; доли выше посчитаны до него.
 
 Пирамида у нас «толще» в середине, чем 70/20/10 из лекции, и это сознательно: SQLite в файле `tmp_path` даёт
 интеграционный тест за миллисекунды, весь набор идёт ≈ 3 с. Цель — юнит + статические ≥ 55 %, E2E ≤ 5 %.
@@ -24,6 +26,7 @@
 | Двойник | Где | Зачем |
 |---|---|---|
 | **Fake** | `InMemoryJobRepository`, `FakeTool` (`tests/helpers.py`), `RacingRepository` (`test_dispatcher.py`) | рабочая упрощённая реализация хранилища и Tool; `RacingRepository` воспроизводит гонку двух запросов детерминированно |
+| **Fake внешнего сервиса** | `FakeOpenWeatherMap` (`tests/fake_openweathermap.py`) | настоящий HTTP-сервер на `127.0.0.1` вместо OpenWeatherMap: тест задаёт ответ (успех, ошибка, заголовки, задержка, обрыв) и видит каждый запрос; самопроверка — `tests/integration/test_fake_openweathermap.py` |
 | **Stub** | `StepClock`, `new_id=lambda: "generated"`, `ExplodingDispatcher`/`BrokenProbe` (`test_api.py`) | заранее заданные ответы: время, id, падение хранилища |
 | **Spy** | `CountingTool`, счётчики `FakeTool.execute_calls` / `seen_contexts`, `caplog` | проверяем, что повтор запроса **не** запускает Tool и что детали ошибки ушли в лог, а не клиенту |
 | **Mock** | не используем (`unittest.mock` нет) | проверяем результат, а не последовательность вызовов (лекция 106, «не перемокать») |
@@ -35,6 +38,8 @@
 своя БД (`tmp_path`). Порядок запуска при каждом прогоне перемешивает `pytest-randomly` (seed печатается
 в начале вывода). Падение воспроизводится командой `python -m pytest --randomly-seed=<seed>`, а без перемешивания
 тесты запускаются так: `python -m pytest -p no:randomly`.
+Исключение — `tests/integration/`: там настоящий сокет на `127.0.0.1` и короткие настоящие ожидания (десятые
+доли секунды), иначе зависший или медленный ответ не воспроизвести. Внешней сети и ключа нет и там.
 
 **Соглашения.** Имя — `test_<что>_<при_каких_условиях>_<ожидаемый_результат>`, структура Arrange–Act–Assert
 (в новых тестах — с комментариями `# Arrange / # Act / # Assert`), один тест — одно поведение. Наборы входов
@@ -54,9 +59,37 @@
 | К8 | Единый формат ошибок с правильным статусом; `500`/`503` без трасс, SQL и путей | `test_api.py`, `test_contract_openapi.py` |
 | К9 | После перезапуска незавершённые Job становятся `JOB_INTERRUPTED` | `test_storage.py`, `test_villainies.py` (З2), `test_bootstrap.py` |
 | К10 | Сквозной путь через настоящий сокет | `test_api_server.py` |
+| К11 | Ответ поставщика с правильными статусом и заголовками, но с неправдоподобными данными (Кельвины при `units=metric`) не становится успешным результатом: Job `error`, `INVALID_DATA`, `result = null` | `tests/integration/test_weather_content.py`, `test_weather_tool.py` |
+| К12 | Поставщик завис или отвечает слишком медленно (тело «капает»): Job завершается сам, не позже таймаута ответа или общего бюджета операции, `WEATHER_SERVICE_UNAVAILABLE` с `cause` | `tests/integration/test_weather_timeouts.py` |
+| К13 | Повтор только там, где он может помочь: временный сбой (503, обрыв) → один повтор и успех; 4xx, 429, нарушение контракта, тайм-аут ответа → ровно один вызов; повторов не больше одного и только в пределах бюджета | `tests/integration/test_weather_retries.py` |
 
 Найденный баг сначала закрепляем тестом, который падает, и только потом исправляем: исправление и тест
 идут в одном коммите.
+
+### Регрессия К11 (практика 6, пункт 6.3)
+
+```gherkin
+Feature: Текущая погода через OpenWeatherMap (get_weather)
+
+  Scenario: Температура в Кельвинах при units=metric не выдаётся как успешный результат
+    Given fake OpenWeatherMap отвечает "200 OK" с заголовком Content-Type "application/json; charset=utf-8"
+    And в теле ответа для "Addis Ababa" поле main.temp равно 289.64, хотя запрошено units=metric
+    When клиент создаёт Job get_weather с параметрами city "Addis Ababa"
+    Then Job завершается в статусе "error" с кодом "INVALID_DATA" и details.field "temperature"
+    And result у Job равен null
+```
+
+Тест `test_temperature_in_kelvin_for_metric_is_refused_not_returned_as_success` падает на версии Tool без проверки
+и проходит после исправления. Проверить локально (bash; в PowerShell — `$FIX = git log …`):
+
+```bash
+FIX=$(git log -1 --no-merges --format=%H --grep="^Refuse implausible weather data")
+TEST="tests/integration/test_weather_content.py::test_temperature_in_kelvin_for_metric_is_refused_not_returned_as_success"
+git restore --source="$FIX~1" -- src/jobservice/tools/weather.py   # временно: WeatherTool без проверки
+python -m pytest "$TEST" -p no:randomly    # FAILED: got status 'done' with temperature 289.64 'C'
+git restore src/jobservice/tools/weather.py                         # вернуть исправление
+python -m pytest "$TEST" -p no:randomly    # 1 passed
+```
 Крайние случаи, которые нашёл ИИ (пункт 5.6), и наши решения по ним — в [`ai-cases.md`](ai-cases.md).
 
 ## 4. Покрытие
