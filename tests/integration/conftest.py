@@ -35,7 +35,9 @@ def weather_settings(fake_owm: FakeOpenWeatherMap) -> Callable[..., OpenWeatherM
     """`weather_settings(**changes)`: settings of the adapter aimed at the fake (the replaced dependency address)."""
 
     def make(**changes: Any) -> OpenWeatherMapSettings:
-        return OpenWeatherMapSettings(**{"api_key": OWM_TEST_KEY, "base_url": fake_owm.base_url, **changes})
+        # The production timeouts, except a short retry delay: tests that hit a retryable failure stay fast.
+        defaults = {"api_key": OWM_TEST_KEY, "base_url": fake_owm.base_url, "retry_delay_s": 0.01}
+        return OpenWeatherMapSettings(**{**defaults, **changes})
 
     return make
 

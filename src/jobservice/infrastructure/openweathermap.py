@@ -10,6 +10,9 @@ Before anything is read from an answer it is checked against the contract (item 
 `200 OK` + `Content-Type: application/json`; the provider's error statuses become our codes.
 Waiting is bounded (item 6.4): connect 3 s, 10 s for the whole answer, and never past the budget of the operation
 (17 s = ToolContext.deadline_s): every wait is `min(its own timeout, what is left of the budget)`.
+Retries are bounded (item 6.5): at most one, after 0.5 s, only when a repeat can help (no connection, a broken
+connection, HTTP 500/502/503/504) and only if the rest of the budget still allows a whole connect. GET changes
+nothing at the provider, so a repeat cannot create a duplicate.
 The API key is sent only to the provider: it is never logged and never put into an error.
 
 HTTP client: `urllib.request` from the standard library (ADR-0001 rules 2–3, ADR-0006).
@@ -38,6 +41,9 @@ DEFAULT_BASE_URL = "https://api.openweathermap.org/data/2.5"
 MAX_BODY_BYTES = 1024 * 1024  # card K7: a bigger answer is refused, not read into memory
 USER_AGENT = "jobservice-get_weather/1"
 _CHUNK_BYTES = 64 * 1024
+# A repeat can help only when the provider did not answer or failed for a moment (ADR-0007, decision 5).
+RETRYABLE_CAUSES = frozenset({"connect_timeout", "connection_error"})
+RETRYABLE_STATUSES = frozenset({500, 502, 503, 504})
 
 _CONFIGURATION_MESSAGE = "The weather service is not configured correctly. Please tell the operator of the service."
 _MALFORMED_MESSAGE = "The weather service sent an answer that does not match its contract. No data returned."
@@ -62,6 +68,8 @@ class OpenWeatherMapSettings:
     connect_timeout_s: float = 3.0  # TCP + TLS (requirements, scenario 5)
     read_timeout_s: float = 10.0  # the whole answer: status line, headers and body
     total_budget_s: float = 17.0  # the whole operation; the Job's own budget (ctx.deadline_s) may be shorter
+    max_attempts: int = 2  # the first call + at most one retry
+    retry_delay_s: float = 0.5
     max_body_bytes: int = MAX_BODY_BYTES
 
     def __post_init__(self) -> None:
@@ -69,6 +77,8 @@ class OpenWeatherMapSettings:
             raise ValueError("OWM_BASE_URL must start with http:// or https://")
         if min(self.connect_timeout_s, self.read_timeout_s, self.total_budget_s) <= 0:
             raise ValueError("timeouts and the budget must be positive")
+        if self.max_attempts < 1 or self.retry_delay_s < 0:
+            raise ValueError("max_attempts must be at least 1 and retry_delay_s must not be negative")
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "OpenWeatherMapSettings":
@@ -94,6 +104,7 @@ class _Outcome:
     data: WeatherData | None = None
     error: WeatherError | None = None
     cause: str | None = None
+    retry: bool = False  # with `cause`: a repeat of the request may succeed
     operator_hint: str | None = None  # logged as an ERROR: something the operator of the service must fix
 
 
@@ -183,9 +194,16 @@ class _TimedHTTPSHandler(_TimedConnections, urllib.request.HTTPSHandler):
 class OpenWeatherMapAdapter:
     """Implements `WeatherProvider` (application/weather.py) on top of OpenWeatherMap."""
 
-    def __init__(self, settings: OpenWeatherMapSettings, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        settings: OpenWeatherMapSettings,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._s = settings
         self._clock = clock
+        self._sleep = sleep
 
     # ---- WeatherProvider -----------------------------------------------------------------------------
     def current(self, query: WeatherQuery, *, budget_s: float, correlation_id: str) -> WeatherData:
@@ -198,21 +216,33 @@ class OpenWeatherMapAdapter:
         url = self._url({**params, "appid": self._s.api_key})
         started = self._clock()
         budget_s = min(budget_s, self._s.total_budget_s)
-        deadline = started + budget_s  # nothing of this operation waits past this moment
-        outcome = self._attempt(url, query, deadline)
-        self._log(outcome, shown, started, correlation_id)
-        if outcome.data is not None:
-            return outcome.data
-        if outcome.error is not None:
-            raise outcome.error
-        raise self._unavailable(outcome.cause or "connection_error", attempts=1, started=started, budget_s=budget_s)
+        deadline = started + budget_s  # nothing of this operation waits past this moment, the retry included
+        attempt = 0
+        while True:
+            attempt += 1
+            attempt_started = self._clock()
+            outcome = self._attempt(url, query, deadline)
+            self._log(outcome, shown, attempt_started, correlation_id, attempt)
+            if outcome.data is not None:
+                return outcome.data
+            if outcome.error is not None:
+                raise outcome.error  # a final answer of the provider: a repeat would get the same one
+            if not outcome.retry or attempt >= self._s.max_attempts:
+                break
+            if self._clock() + self._s.retry_delay_s + self._s.connect_timeout_s > deadline:
+                logger.warning("OpenWeatherMap: no retry, the budget cannot fit another attempt",
+                               extra={"correlation_id": correlation_id, "endpoint": shown, "attempt": attempt})
+                break
+            self._sleep(self._s.retry_delay_s)
+        cause = outcome.cause or "connection_error"
+        raise self._unavailable(cause, attempts=attempt, started=started, budget_s=budget_s)
 
     # ---- one HTTP attempt ----------------------------------------------------------------------------
     def _attempt(self, url: str, query: WeatherQuery, deadline: float) -> _Outcome:
         try:
             status, headers, body = self._fetch(url, deadline)
         except _NoAnswer as exc:
-            return _Outcome(label=exc.cause, cause=exc.cause)
+            return _Outcome(label=exc.cause, cause=exc.cause, retry=exc.cause in RETRYABLE_CAUSES)
         except WeatherError as exc:  # the body was too large: refused before it was read into memory
             return _Outcome(label="body_too_large", error=exc)
         return self._interpret(status, headers, body, query)
@@ -246,7 +276,7 @@ class OpenWeatherMapAdapter:
                                                             f"Too many weather requests right now. Retry {when}.",
                                                             details={"retry_after_s": retry_after}, retryable=True))
         if 500 <= status <= 599:
-            return _Outcome(label=label, cause="http_5xx")
+            return _Outcome(label=label, cause="http_5xx", retry=status in RETRYABLE_STATUSES)
         return _Outcome(label=label, cause="unexpected_status")  # another 2xx, a 3xx we did not follow, other 4xx
 
     def _fetch(self, url: str, deadline: float) -> tuple[int, Any, bytes]:
