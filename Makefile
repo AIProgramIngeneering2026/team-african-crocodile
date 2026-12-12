@@ -1,4 +1,4 @@
-.PHONY: install test coverage migrate run status
+.PHONY: install test test-integration coverage migrate run status
 
 export PYTHONPATH := src
 JOBSERVICE_DB ?= var/jobservice.db
@@ -9,6 +9,11 @@ install:
 
 test:
 	python -m pytest
+
+# Practice 6: our code against the controllable fake OpenWeatherMap (tests/fake_openweathermap.py).
+# No internet and no API key are needed; CI runs the same command.
+test-integration:
+	python -m pytest tests/integration -ra
 
 # Line + branch coverage; fails below the thresholds of docs/testing.md (the same commands run in CI).
 CRITICAL := src/jobservice/domain/job.py,src/jobservice/application/dispatcher.py
