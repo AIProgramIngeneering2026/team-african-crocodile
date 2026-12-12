@@ -74,3 +74,31 @@ The provider sends errors as JSON, e.g. `{"cod": "404", "message": "city not fou
 `GET` changes nothing at the provider, so a repeated request cannot create a duplicate and needs no duplicate
 protection. (Our own `Idempotency-Key` protects the Job: a repeated `POST /jobs` does not call the provider again,
 ADR-0003.)
+
+## 5. How it is tested
+
+The adapter is never tested against the real provider in CI: the tests talk to a controllable fake
+(`tests/fake_openweathermap.py`), a real HTTP server on `127.0.0.1` with a free port. No internet, no key.
+
+```bash
+make test-integration          # = python -m pytest tests/integration -ra; the same command runs in CI
+```
+
+| What | Where |
+|---|---|
+| The fake does what the tests rely on (its own self-test) | `tests/integration/test_fake_openweathermap.py` |
+| The successful call through the whole service; the request we send; address and key from the environment; the key never logged; no key → `SERVICE_CONFIGURATION_ERROR`; dropped or cut connection | `tests/integration/test_weather_adapter.py` |
+| A body that breaks the contract → `MALFORMED_RESPONSE` | `tests/integration/test_weather_content.py` |
+| The Tool alone, with a stub provider: parameters, result format | `tests/test_weather_tool.py` |
+
+## 6. Trying the real provider by hand (never in CI)
+
+```bash
+export OWM_API_KEY='<your key>'      # PowerShell: $env:OWM_API_KEY = '<your key>'
+make run                             # in another terminal:
+curl -s -X POST http://127.0.0.1:8000/jobs -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: weather-manual-1' \
+  -d '{"operation":"get_weather","params":{"city":"Addis Ababa","country":"ET"}}'
+```
+
+The key stays in the shell of the person who runs it. It is not in the repository, not in CI and not in any log.

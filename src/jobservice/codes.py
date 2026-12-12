@@ -32,6 +32,8 @@ TOOL_INTERNAL_ERROR = "TOOL_INTERNAL_ERROR"
 JOB_INTERRUPTED = "JOB_INTERRUPTED"
 # get_weather (practice 6): failures of the provider call, translated by OpenWeatherMapAdapter.
 WEATHER_SERVICE_UNAVAILABLE = "WEATHER_SERVICE_UNAVAILABLE"
+SERVICE_CONFIGURATION_ERROR = "SERVICE_CONFIGURATION_ERROR"
+MALFORMED_RESPONSE = "MALFORMED_RESPONSE"
 
 # ---- Field errors: inside VALIDATION_ERROR.details.fields[] -----------------------------------------
 FIELD_REQUIRED = "FIELD_REQUIRED"

@@ -9,8 +9,8 @@ from jobservice.domain import JobStatus
 from jobservice.infrastructure import InMemoryJobRepository
 
 
-def test_production_registry_has_the_two_tools():
-    assert build_registry().names() == ["convert_unit", "transform_text"]
+def test_production_registry_has_the_three_tools():
+    assert build_registry().names() == ["convert_unit", "get_weather", "transform_text"]
 
 
 def test_bootstrap_recovers_unfinished_jobs():
