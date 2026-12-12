@@ -6,6 +6,8 @@ One external operation, its contract in docs/openweathermap.md:
 
 The adapter translates our `WeatherQuery` into this request and the answer into `WeatherData`, or into a
 `WeatherError` with our code. The provider's URL, key, JSON field names and status codes never leave this module.
+Before anything is read from an answer it is checked against the contract (item 6.2): a weather answer is
+`200 OK` + `Content-Type: application/json`; the provider's error statuses become our codes.
 The API key is sent only to the provider: it is never logged and never put into an error.
 
 HTTP client: `urllib.request` from the standard library (ADR-0001 rules 2–3, ADR-0006).
@@ -41,8 +43,10 @@ _UNAVAILABLE_MESSAGES = {
     "connect_timeout": "Could not connect to the weather service in time. " + _RETRY_HINT,
     "read_timeout": "Request timed out after {read_s:g} s. " + _RETRY_HINT,
     "connection_error": "The connection to the weather service failed. " + _RETRY_HINT,
+    "http_5xx": "The weather service is temporarily unavailable. " + _RETRY_HINT,
     "unexpected_status": "The weather service answered with an unexpected status. " + _RETRY_HINT,
 }
+JSON_MEDIA_TYPE = "application/json"
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,7 @@ class _Outcome:
     data: WeatherData | None = None
     error: WeatherError | None = None
     cause: str | None = None
+    operator_hint: str | None = None  # logged as an ERROR: something the operator of the service must fix
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -128,13 +133,36 @@ class OpenWeatherMapAdapter:
         return self._interpret(status, headers, body, query)
 
     def _interpret(self, status: int, headers: Any, body: bytes, query: WeatherQuery) -> _Outcome:
+        """The provider's HTTP contract (docs/openweathermap.md §2–3). Only `200` + `application/json` is weather;
+        a readable body does not save an answer whose status or Content-Type breaks the contract."""
         label = str(status)
-        if 200 <= status < 300:
+        if status == 200:
+            media_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if media_type != JSON_MEDIA_TYPE:
+                reason = f"is {media_type or 'missing'}, expected {JSON_MEDIA_TYPE}"
+                return _Outcome(label=label, error=_malformed("Content-Type", reason))
             try:
                 return _Outcome(label=label, data=parse_weather(body, query))
             except WeatherError as exc:
                 return _Outcome(label=label, error=exc)
-        return _Outcome(label=label, cause="unexpected_status")
+        if status == 401:
+            return _Outcome(label=label, error=WeatherError(codes.SERVICE_CONFIGURATION_ERROR, _CONFIGURATION_MESSAGE),
+                            operator_hint="OpenWeatherMap refused the API key (401): check OWM_API_KEY")
+        if status == 404:
+            where = f" in {query.country}" if query.country else ""
+            details = {"city": query.city, "country": query.country}
+            return _Outcome(label=label, error=WeatherError(codes.CITY_NOT_FOUND,
+                                                            f"City '{query.city}'{where} was not found.",
+                                                            details=details))
+        if status == 429:
+            retry_after = _retry_after_s(headers)
+            when = f"in {retry_after} s" if retry_after is not None else "later"
+            return _Outcome(label=label, error=WeatherError(codes.RATE_LIMITED,
+                                                            f"Too many weather requests right now. Retry {when}.",
+                                                            details={"retry_after_s": retry_after}, retryable=True))
+        if 500 <= status <= 599:
+            return _Outcome(label=label, cause="http_5xx")
+        return _Outcome(label=label, cause="unexpected_status")  # another 2xx, a 3xx we did not follow, other 4xx
 
     def _fetch(self, url: str, timeout_s: float) -> tuple[int, Any, bytes]:
         """GET `url`. Returns (status, headers, body) for ANY status; raises _NoAnswer when nothing usable came."""
@@ -178,19 +206,19 @@ class OpenWeatherMapAdapter:
         return WeatherError(codes.WEATHER_SERVICE_UNAVAILABLE, message, details=details, retryable=True)
 
     def _log(self, outcome: _Outcome, shown: str, started: float, correlation_id: str, attempt: int = 1) -> None:
-        logger.log(
-            logging.INFO if outcome.data is not None else logging.WARNING,
-            "OpenWeatherMap call, attempt %d: %s",
-            attempt,
-            outcome.label,
-            extra={
-                "correlation_id": correlation_id,
-                "endpoint": shown,  # without the key
-                "attempt": attempt,
-                "outcome": outcome.label,
-                "elapsed_ms": round((self._clock() - started) * 1000),
-            },
-        )
+        extra = {
+            "correlation_id": correlation_id,
+            "endpoint": shown,  # without the key
+            "attempt": attempt,
+            "outcome": outcome.label,
+            "elapsed_ms": round((self._clock() - started) * 1000),
+        }
+        if outcome.operator_hint:  # requirements, scenario 2: a 401 is logged as a configuration error
+            logger.error("OpenWeatherMap call, attempt %d: %s — %s", attempt, outcome.label, outcome.operator_hint,
+                         extra=extra)
+            return
+        level = logging.INFO if outcome.data is not None else logging.WARNING
+        logger.log(level, "OpenWeatherMap call, attempt %d: %s", attempt, outcome.label, extra=extra)
 
 
 # ---- the body of a successful answer (docs/openweathermap.md §2) ------------------------------------------
@@ -266,6 +294,12 @@ def _malformed(field_name: str, reason: str) -> WeatherError:
 
 def _content_length(headers: Any) -> int | None:
     value = (headers.get("Content-Length") or "").strip()
+    return int(value) if value.isdigit() else None
+
+
+def _retry_after_s(headers: Any) -> int | None:
+    """`Retry-After: 30` -> 30. The HTTP-date form is not used by the provider and gives None (no hint)."""
+    value = (headers.get("Retry-After") or "").strip()
     return int(value) if value.isdigit() else None
 
 
