@@ -11,13 +11,13 @@ flowchart LR
 
     system["<b>Job Execution Service</b><br/>[our system]<br/>runs small computations as Jobs,<br/>keeps execution history,<br/>allows safe retry"]
 
-    owm["<b>OpenWeatherMap API</b><br/>[external system]<br/>geocoding + current weather"]
+    owm["<b>OpenWeatherMap API</b><br/>[external system]<br/>current weather by city name"]
 
     researcher -- "creates jobs, reads results<br/>(HTTPS, JSON)" --> system
     engineer -- "creates jobs, reads results<br/>(HTTPS, JSON)" --> system
     author -- "creates jobs, reads results<br/>(HTTPS, JSON)" --> system
     dev -- "creates jobs, reads results, health<br/>(HTTPS, JSON)" --> system
-    system -- "resolves city, requests current weather<br/>(HTTPS, JSON, API key)" --> owm
+    system -- "requests current weather for a city<br/>(HTTPS, JSON, API key)" --> owm
 ```
 
 **What the arrows show:** runtime **calls** (who sends a request to whom). The arrow points from the caller to the
@@ -46,7 +46,7 @@ flowchart TB
         end
 
         units["<b>UnitRegistry</b><br/>units, dimensions,<br/>factors + versions"]
-        cache["<b>WeatherCache</b><br/>in-memory, TTL 10 min"]
+        cache["<b>WeatherCache</b><br/>in-memory, TTL 10 min<br/>(planned, ADR-0007)"]
         owmA["<b>OpenWeatherMapAdapter</b><br/>implements WeatherProvider"]
         repo["<b>SqliteJobRepository</b><br/>implements JobRepository"]
         health["<b>Health check</b>"]
@@ -68,7 +68,7 @@ flowchart TB
     disp -->|"validate, execute"| txt
     conv -->|"resolve unit, get factor"| units
     wthr -->|"get / put"| cache
-    wthr -->|"resolve_city, current_weather"| owmA
+    wthr -->|"current(query, budget)"| owmA
     owmA -->|"HTTPS GET"| owm
     repo -->|"SQL"| db
 ```
@@ -89,9 +89,9 @@ takes no part in handling a request.
 | **Job** (domain) | Job states, allowed transitions, invariants (section 3). Raises `InvalidJobTransition` on a forbidden transition. | Transition rules. Nobody sets `status` directly. |
 | **UnitConverterTool** | `convert_unit`: unit aliases (`F`, `°F`, `fahrenheit` -> `F`), dimension check, canonical temperature formulas, factor-based length conversion, half-up rounding, uncertainty propagation. | The conversion algorithm and the unit registry. |
 | **UnitRegistry** | Units named in `requirements.md` (scenarios 1, 3, 6), their dimensions, exact factors with id and version. | How factors are stored and versioned. |
-| **WeatherTool** | `get_weather`: cache lookup (key: resolved location + units), call to `WeatherProvider`, range validation of the provider data, imperial pressure in inHg, attribution. | Caching policy and range rules. |
-| **WeatherCache** | Fresh entries (≤ 10 min) per location + units; only successful, validated responses are stored. | Storage of cache entries (in-memory in v1; lost on restart — acceptable). |
-| **OpenWeatherMapAdapter** | Translating our request into OpenWeatherMap calls and their responses/errors into our `WeatherData` / `WeatherError`; connect timeout 3 s, read timeout 10 s, bounded retry (see `tool-contract.md`). | URLs, API key, OpenWeatherMap JSON field names, HTTP status codes of the provider. A renamed provider field changes only this component. |
+| **WeatherTool** | `get_weather`: parameters, one call to `WeatherProvider` within the Job budget, range validation of the provider data (`INVALID_DATA`), imperial pressure in inHg, attribution (ADR-0007). | Range rules and the result format. |
+| **WeatherCache** (planned, ADR-0007) | Fresh entries (≤ 10 min) per city + country + units; only successful, validated responses are stored. | Storage of cache entries (in-memory; lost on restart — acceptable). |
+| **OpenWeatherMapAdapter** | Translating our request into the OpenWeatherMap call and its answer into our `WeatherData` / `WeatherError`; checks the answer against the provider's contract ([openweathermap.md](openweathermap.md)); connect timeout 3 s, 10 s for the answer, 17 s budget, one bounded retry (see `tool-contract.md`). | URLs, API key, OpenWeatherMap JSON field names, HTTP status codes of the provider. A renamed provider field changes only this component. |
 | **SqliteJobRepository** | Storing and loading Jobs; unique constraint on the idempotency key; Job row + history record in one transaction (ADR-0006). Schema only from numbered SQL migrations (`infrastructure/migrator.py`, `python -m jobservice migrate`). | SQL, table layout, the DBMS (SQLite -> PostgreSQL). |
 | **Health check** | `GET /health`: process is up and the database answers. | How the database is checked. |
 
@@ -106,7 +106,7 @@ anything under `jobservice.` that is not listed is refused. Enforced by `tests/t
 | `application/` (Dispatcher, Registry, ports, Tool contract) | `application`, `domain`, `codes` | plain stdlib (`hashlib`, `json`, `uuid`, …) | `api`, `tools`, `infrastructure`, `bootstrap`, `server`; database, HTTP server, HTTP client |  allow-list + core rule |
 | `tools/` | `tools`, `application` (Tool contract), `codes` | plain stdlib (`decimal`, `unicodedata`, …) | database, HTTP server, HTTP client |  core rule (own-module list not checked yet) |
 | `api/` | `api`, `application`, `domain`, `codes` | plain stdlib; it receives HTTP from `server.py` as WSGI | `tools`, `infrastructure`, `bootstrap`; database, HTTP client |  allow-list + edge rule |
-| `infrastructure/` (repositories, migrator, future `OpenWeatherMapAdapter`) | `infrastructure`, `application` (ports), `domain`, `codes` | `sqlite3`; HTTP client (`urllib.request`) for the adapter only | `api`, `tools`, `bootstrap`; HTTP server |  edge rule (own-module list not checked yet) |
+| `infrastructure/` (repositories, migrator, `OpenWeatherMapAdapter`) | `infrastructure`, `application` (ports), `domain`, `codes` | `sqlite3`; HTTP client (`urllib.request`) for the adapter only | `api`, `tools`, `bootstrap`; HTTP server |  edge rule (own-module list not checked yet) |
 | `server.py` | `bootstrap` | `wsgiref`, `socketserver` | database, HTTP client |  edge rule |
 | `bootstrap.py` (composition root) | everything: it is the only module that knows every concrete class | — | database, HTTP server, HTTP client directly (only through the classes it wires) |  edge rule |
 | `__main__.py` (CLI) | `server`, `infrastructure` (migrator) | `argparse`, `sys` | database, HTTP server, HTTP client directly |  edge rule |

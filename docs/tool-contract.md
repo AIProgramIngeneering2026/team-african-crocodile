@@ -143,34 +143,37 @@ Covers requirements scenarios 2 and 5.
 | | |
 |---|---|
 | **Params** | `city` string (required); `country` ISO 3166-1 alpha-2, optional; `units` `metric` \| `imperial`, default `metric`. |
-| **Dependencies (ports)** | `WeatherProvider.resolve_city(city, country) -> list[Location]`, `WeatherProvider.current(locat-on, units) -> WeatherData`; both raise `WeatherError(code, retryable, details)`. `WeatherCache.get/put(key)`, key = resolved location + units, TTL 10 min. |
-| **Algorithm** | Resolve city (0 -> `CITY_NOT_FOUND`; > 1 and no `country` -> `AMBIGUOUS_CITY` with candidates; > 1 with `country` -> the provider's first candidate, shown in `city_name`/`lat`/`lon` of the result) -> fresh cache entry? return it with `from_cache = true` -> otherwise call provider -> validate ranges (humidity 0–100 %, pressure > 0, temperature −100…+70 °C equivalent, `observed_at` present) -> put into cache -> return. Only validated successful data is cached; errors never are. No stale fallback in v1. |
-| **Cache rules** | TTL 10 min counted from `cached_at` (not from `observed_at`; the result shows both). `put` overwrites the entry for its key, so there is never more than one entry per key. Two parallel cache misses for the same key may both call the provider — accepted cost. |
+| **Dependencies (ports)** | `WeatherProvider.current(query, budget_s, correlation_id) -> WeatherData` (`application/weather.py`); raises `WeatherError(code, message, details, retryable)`. **One** provider call: the provider resolves the city name itself ([ADR-0007](adr/0007-openweathermap-adapter-one-call.md)). `WeatherCache` (TTL 10 min) — planned, not in v1. |
+| **Algorithm** | Call the provider with `q = city[,country]` and the units, within `ctx.deadline_s` -> the provider resolves the name (unknown -> `CITY_NOT_FOUND`; several candidates -> the provider's first one, shown in `city_id`/`city_name`/`country`/`lat`/`lon` of the result) -> validate ranges (humidity 0–100 %, pressure > 0, temperature −100…+70 °C equivalent, wind ≥ 0; `observed_at` present) -> return. `AMBIGUOUS_CITY` is not produced in v1 (ADR-0007). No cache and no stale fallback in v1: `from_cache` is always `false`. |
+| **Cache rules** (planned, not in v1 — ADR-0007) | TTL 10 min counted from `cached_at` (not from `observed_at`; the result shows both). `put` overwrites the entry for its key, so there is never more than one entry per key. Two parallel cache misses for the same key may both call the provider — accepted cost. |
 | **Returns (`WeatherResult`)** | temperature, humidity, pressure (hPa / inHg), wind speed or `null` with `wind_speed_available = false`, `observed_at`, location, `from_cache`, `cached_at`, `attribution`. |
 | **Stage-1 errors** (`422`) | `FIELD_REQUIRED`, `FIELD_TYPE`, `UNKNOWN_FIELD`, `INVALID_UNITS`, `INVALID_COUNTRY_CODE`. |
-| **Stage-2 errors** (Job `error`) | `CITY_NOT_FOUND`, `AMBIGUOUS_CITY`, `RATE_LIMITED` (retryable, `retry_after_s`), `SERVICE_CONFIGURATION_ERROR` (provider 401; logged as configuration error), `WEATHER_SERVICE_UNAVAILABLE` (retryable; timeout, connection error, 5xx), `MALFORMED_RESPONSE` (missing/renamed field, not JSON, body > 1 MiB), `INVALID_DATA` (value out of plausible range). |
+| **Stage-2 errors** (Job `error`) | `CITY_NOT_FOUND`, `AMBIGUOUS_CITY` (reserved, not produced in v1), `RATE_LIMITED` (retryable, `retry_after_s`), `SERVICE_CONFIGURATION_ERROR` (provider 401; logged as configuration error), `WEATHER_SERVICE_UNAVAILABLE` (retryable; timeout, connection error, 5xx), `MALFORMED_RESPONSE` (missing/renamed field, not JSON, body > 1 MiB), `INVALID_DATA` (value out of plausible range). |
 
-**OpenWeatherMapAdapter** (implements `WeatherProvider`; the only place that knows OpenWeatherMap):
+**OpenWeatherMapAdapter** (`infrastructure/openweathermap.py`, implements `WeatherProvider`; the only place that
+knows OpenWeatherMap). The contract of the provider's answer: [openweathermap.md](openweathermap.md).
 
 | Provider situation | Adapter behaviour | Our error |
 |---|---|---|
 | Connect does not succeed in 3 s, connection refused, HTTP 502/503/504 | Retry **once** after 0.5 s (GET is safe to repeat) | after 2nd failure: `WEATHER_SERVICE_UNAVAILABLE`, `details.cause`, `attempts: 2` |
-| No response within read timeout 10 s | **No retry** (keeps worst case ≈ 17 s) | `WEATHER_SERVICE_UNAVAILABLE`, `cause: read_timeout` |
+| No complete answer (status line, headers and body) within the read timeout 10 s | **No retry** (keeps worst case ≈ 17 s) | `WEATHER_SERVICE_UNAVAILABLE`, `cause: read_timeout` |
+| Connection cut while the answer is received, body shorter than its `Content-Length` | Retry once (as above) | `WEATHER_SERVICE_UNAVAILABLE`, `cause: connection_error` |
 | HTTP 500 | Retry once (as above) | `WEATHER_SERVICE_UNAVAILABLE`, `cause: http_5xx` |
 | HTTP 404 | - | `CITY_NOT_FOUND` |
 | HTTP 401 | - | `SERVICE_CONFIGURATION_ERROR` |
 | HTTP 429 | No retry; read `Retry-After` if present | `RATE_LIMITED` |
-| Body not JSON, required field missing or renamed, body > 1 MiB | - | `MALFORMED_RESPONSE`, `details.field` |
-| Any other status | - | `WEATHER_SERVICE_UNAVAILABLE`, `cause: unexpected_status` |
+| HTTP 200, but `Content-Type` is not `application/json` (the body may still be readable JSON) | - | `MALFORMED_RESPONSE`, `details.field: Content-Type` |
+| Body not JSON, required field missing, renamed or of another type, body > 1 MiB | - | `MALFORMED_RESPONSE`, `details.field` |
+| Any other status, also another 2xx (`202`) or a redirect (not followed: the key must not travel to another address) | - | `WEATHER_SERVICE_UNAVAILABLE`, `cause: unexpected_status` |
 
-**Total budget.** City resolution and the weather request together must fit into `ToolContext.deadline_s = 17 s`.
-Each call uses `min(its timeout, remaining budget)`; a retry is skipped when the remaining budget is too small. When
-the budget is used up: `WEATHER_SERVICE_UNAVAILABLE`, `cause: deadline_exceeded`.
+**Total budget.** The weather request and its retry must fit into `ToolContext.deadline_s = 17 s`. Each wait uses
+`min(its timeout, remaining budget)`; a retry is skipped when the remaining budget is shorter than the connect
+timeout. When the budget is used up: `WEATHER_SERVICE_UNAVAILABLE`, `cause: deadline_exceeded`.
 
 API key and base URL come from environment variables (`OWM_API_KEY`, `OWM_BASE_URL`); the key is never logged.
 Every call is logged with correlation id, endpoint (without key), attempt, status / timeout type, elapsed ms.
-For tests the adapter is replaced by a fake `WeatherProvider`; the adapter itself is tested against a local fake
-HTTP server.
+For unit tests the adapter is replaced by a stub `WeatherProvider` (`tests/test_weather_tool.py`); the adapter itself
+is tested against a local fake HTTP server (`tests/fake_openweathermap.py`, `tests/integration/`).
 
 ### 4.3 `transform_text` — TextTransformTool (version `transform_text/1`)
 
