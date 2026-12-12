@@ -37,6 +37,13 @@ jobs:
       - name: Tests (random order) under coverage
         run: python -m coverage run -m pytest -o addopts="-ra"
 
+      # Practice 6, task 6.6: the integration tests of the external service, the same command as in README.
+      # They talk only to the local fake OpenWeatherMap, so no API key (secret) exists in CI on purpose.
+      - name: Integration tests against the fake OpenWeatherMap (no API key, no internet)
+        env:
+          OWM_API_KEY: ""
+        run: make test-integration
+
       - name: Coverage of the whole package >= 85 %
         run: python -m coverage report
 
