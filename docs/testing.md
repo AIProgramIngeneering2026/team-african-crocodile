@@ -59,9 +59,35 @@
 | К8 | Единый формат ошибок с правильным статусом; `500`/`503` без трасс, SQL и путей | `test_api.py`, `test_contract_openapi.py` |
 | К9 | После перезапуска незавершённые Job становятся `JOB_INTERRUPTED` | `test_storage.py`, `test_villainies.py` (З2), `test_bootstrap.py` |
 | К10 | Сквозной путь через настоящий сокет | `test_api_server.py` |
+| К11 | Ответ поставщика с правильными статусом и заголовками, но с неправдоподобными данными (Кельвины при `units=metric`) не становится успешным результатом: Job `error`, `INVALID_DATA`, `result = null` | `tests/integration/test_weather_content.py`, `test_weather_tool.py` |
 
 Найденный баг сначала закрепляем тестом, который падает, и только потом исправляем: исправление и тест
 идут в одном коммите.
+
+### Регрессия К11 (практика 6, пункт 6.3)
+
+```gherkin
+Feature: Текущая погода через OpenWeatherMap (get_weather)
+
+  Scenario: Температура в Кельвинах при units=metric не выдаётся как успешный результат
+    Given fake OpenWeatherMap отвечает "200 OK" с заголовком Content-Type "application/json; charset=utf-8"
+    And в теле ответа для "Addis Ababa" поле main.temp равно 289.64, хотя запрошено units=metric
+    When клиент создаёт Job get_weather с параметрами city "Addis Ababa"
+    Then Job завершается в статусе "error" с кодом "INVALID_DATA" и details.field "temperature"
+    And result у Job равен null
+```
+
+Тест `test_temperature_in_kelvin_for_metric_is_refused_not_returned_as_success` падает на версии Tool без проверки
+и проходит после исправления. Проверить локально (bash; в PowerShell — `$FIX = git log …`):
+
+```bash
+FIX=$(git log -1 --no-merges --format=%H --grep="^Refuse implausible weather data")
+TEST="tests/integration/test_weather_content.py::test_temperature_in_kelvin_for_metric_is_refused_not_returned_as_success"
+git restore --source="$FIX~1" -- src/jobservice/tools/weather.py   # временно: WeatherTool без проверки
+python -m pytest "$TEST" -p no:randomly    # FAILED: got status 'done' with temperature 289.64 'C'
+git restore src/jobservice/tools/weather.py                         # вернуть исправление
+python -m pytest "$TEST" -p no:randomly    # 1 passed
+```
 Крайние случаи, которые нашёл ИИ (пункт 5.6), и наши решения по ним — в [`ai-cases.md`](ai-cases.md).
 
 ## 4. Покрытие

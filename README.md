@@ -107,7 +107,17 @@ python -m jobservice serve               # http://127.0.0.1:8000; без миг�
 
 Настройки — переменные окружения: `JOBSERVICE_DB` (файл SQLite, по умолчанию `var/jobservice.db`),
 `JOBSERVICE_HOST` (`127.0.0.1`), `JOBSERVICE_PORT` (`8000`), `JOBSERVICE_LOG_LEVEL` (`INFO`).
-Логи — JSON по строке на событие, с `correlation_id`.
+Для `get_weather`: `OWM_API_KEY` (ключ OpenWeatherMap) и `OWM_BASE_URL` (по умолчанию
+`https://api.openweathermap.org/data/2.5`; тесты подставляют адрес fake). Без ключа сервис стартует, но Job
+`get_weather` завершается ошибкой `SERVICE_CONFIGURATION_ERROR`, а запрос к поставщику не отправляется.
+Логи — JSON по строке на событие, с `correlation_id`; ключ в логи не попадает.
+
+**Ключ не коммитим.** Он живёт только в переменной окружения вашего терминала (`.env` уже в `.gitignore`):
+
+```bash
+export OWM_API_KEY='<ваш ключ>'          # PowerShell: $env:OWM_API_KEY = '<ваш ключ>'
+make run
+```
 
 ### Пример запросов (curl)
 
@@ -116,6 +126,12 @@ curl -i -X POST http://127.0.0.1:8000/jobs \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: 7b0c1d9e-demo-1' \
   -d '{"operation":"convert_unit","params":{"value":25,"from_unit":"C","to_unit":"F","precision":2}}'
 # 201 Created, Location: /jobs/<id>; тот же запрос ещё раз -> 200, Idempotent-Replayed: true
+
+curl -i -X POST http://127.0.0.1:8000/jobs \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: weather-demo-1' \
+  -d '{"operation":"get_weather","params":{"city":"Addis Ababa","country":"ET","units":"metric"}}'
+# 201 Created: status done и result (температура °C, влажность %, давление hPa, ветер m/s, observed_at);
+# если поставщик не ответил или ответил не по контракту — status error и error.code (docs/openweathermap.md)
 
 curl -i http://127.0.0.1:8000/jobs/<id>     # состояние и результат; переживает перезапуск сервиса
 curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"database":"ok"}}
@@ -140,10 +156,14 @@ curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"data
 | `src/jobservice/api/app.py` | HTTP API (WSGI): маршруты, проверки HTTP, таблица «код ошибки → статус» |
 | `src/jobservice/api/dto.py` | DTO ответа: Job и единое тело ошибки |
 | `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` |
-| `src/jobservice/tools/` | Tool `convert_unit` и `transform_text` |
+| `src/jobservice/tools/` | Tool `convert_unit`, `get_weather` (`weather.py`) и `transform_text` |
+| `src/jobservice/application/weather.py` | Порт `WeatherProvider`: что Tool погоды получает от поставщика (`WeatherData`, `WeatherError`) |
+| `src/jobservice/infrastructure/openweathermap.py` | `OpenWeatherMapAdapter`: единственное место, которое знает OpenWeatherMap |
 | `src/jobservice/bootstrap.py` | Точка сборки: Tool, репозиторий, Dispatcher, приложение |
 | `docs/testing.md` | Стратегия тестирования: пирамида, двойники, критичные сценарии, пороги покрытия |
+| `tests/integration/`, `tests/fake_openweathermap.py` | Интеграция с OpenWeatherMap против управляемого fake (практика 6) |
 | `tests/` | Тесты; `test_api.py` — путь и ошибки, `test_contract_openapi.py` — сверка с контрактом, `test_storage.py` — хранение, транзакции, перезапуск, гонки, `test_migrations.py`, `test_violations_n40_n49.py` — Н40–Н49, `test_villainies.py` — З1–З6 |
 
 Решения: [ADR-0006](docs/adr/0006-sqlite-storage-migrations-and-stdlib-http.md) — хранилище, миграции, транзакции, HTTP.
-`get_weather` появится на практике 6, PostgreSQL — на практике 7.
+Погода и внешняя интеграция: [ADR-0007](docs/adr/0007-openweathermap-adapter-one-call.md),
+контракт поставщика — [docs/openweathermap.md](docs/openweathermap.md). PostgreSQL — на практике 7.
