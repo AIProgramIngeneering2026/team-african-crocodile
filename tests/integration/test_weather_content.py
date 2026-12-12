@@ -3,11 +3,15 @@
 The adapter turns the provider's JSON into our WeatherData (docs/openweathermap.md §2). A body that is not what
 the contract promises — not JSON, not an object, a required field missing, renamed or of another type, too
 large — must end the Job with MALFORMED_RESPONSE and NO result: never a crash, never a half-filled result.
+
+Item 6.3: a body can also be well-formed and still carry wrong data. WeatherTool refuses values that no weather
+station reports with INVALID_DATA, so such an answer is never shown to the user as a successful result.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -18,7 +22,11 @@ ADDIS = {"city": "Addis Ababa"}
 
 
 def assert_refused(job: dict, code: str, field: str) -> None:
-    assert job["status"] == "error", job
+    result = job["result"] or {}
+    assert job["status"] == "error", (
+        f"expected error {code}, got status {job['status']!r} with temperature {result.get('temperature')!r} "
+        f"{result.get('temperature_unit')!r}, humidity {result.get('humidity_pct')!r}"
+    )
     assert job["result"] is None
     assert job["error"]["code"] == code
     assert job["error"]["details"]["field"] == field
@@ -76,3 +84,33 @@ def test_optional_fields_may_be_missing(weather_service, fake_owm):
 def test_new_fields_of_the_provider_are_ignored(weather_service, fake_owm):
     fake_owm.script(ok(weather(air_quality={"aqi": 2}, main={"uv_index": 7})))
     assert weather_service().create("get_weather", ADDIS).json["status"] == "done"
+
+
+# ---- plausibility of the values -> INVALID_DATA (item 6.3) ---------------------------------------------------
+# Regression scenario (docs/testing.md, К11):
+#
+#   Scenario: Температура в Кельвинах при units=metric не выдаётся как успешный результат
+#     Given fake OpenWeatherMap отвечает "200 OK" с заголовком Content-Type "application/json; charset=utf-8"
+#     And в теле ответа для "Addis Ababa" поле main.temp равно 289.64, хотя запрошено units=metric
+#     When клиент создаёт Job get_weather с параметрами city "Addis Ababa"
+#     Then Job завершается в статусе "error" с кодом "INVALID_DATA" и details.field "temperature"
+#     And result у Job равен null
+def test_temperature_in_kelvin_for_metric_is_refused_not_returned_as_success(weather_service, fake_owm):
+    # Arrange: status, headers and structure are correct; only the value is wrong. This is what the real provider
+    # sends for Addis Ababa when `units` is lost: 289.64 K, which is 16.49 °C — not 289.64 °C.
+    kelvin = weather(main={"temp": 289.64, "feels_like": 288.6, "temp_min": 289.64, "temp_max": 289.64})
+    fake_owm.script(ok(kelvin))
+    # Act
+    job = weather_service().create("get_weather", ADDIS).json
+    # Assert
+    assert_refused(job, codes.INVALID_DATA, "temperature")
+
+
+def test_the_refused_value_goes_to_the_log_not_into_the_job(weather_service, fake_owm, caplog):
+    caplog.set_level(logging.WARNING)
+    fake_owm.script(ok(weather(main={"humidity": 150})))
+    job = weather_service().create("get_weather", ADDIS).json
+    assert_refused(job, codes.INVALID_DATA, "humidity_pct")
+    assert "150" not in json.dumps(job["error"])  # openapi.yaml: provider data never appears in details
+    (refused,) = [r for r in caplog.records if r.getMessage().startswith("implausible weather data refused")]
+    assert refused.value == 150.0 and refused.correlation_id == job["correlation_id"]

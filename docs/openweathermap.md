@@ -89,7 +89,7 @@ make test-integration          # = python -m pytest tests/integration -ra; the s
 | The fake does what the tests rely on (its own self-test) | `tests/integration/test_fake_openweathermap.py` |
 | The successful call through the whole service; the request we send; address and key from the environment; the key never logged; no key → `SERVICE_CONFIGURATION_ERROR`; dropped or cut connection | `tests/integration/test_weather_adapter.py` |
 | Status and `Content-Type` against the contract — also when the body is readable weather JSON; 401/404/429/5xx → our codes; redirects not followed | `tests/integration/test_weather_contract.py` |
-| A body that breaks the contract → `MALFORMED_RESPONSE` | `tests/integration/test_weather_content.py` |
+| A body that breaks the contract → `MALFORMED_RESPONSE`; a well-formed body with implausible values (Kelvin as °C, humidity 150 %) → `INVALID_DATA`, never a result (regression К11, docs/testing.md) | `tests/integration/test_weather_content.py` |
 | The Tool alone, with a stub provider: parameters, result format | `tests/test_weather_tool.py` |
 
 ## 6. Trying the real provider by hand (never in CI)

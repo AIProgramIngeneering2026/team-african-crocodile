@@ -16,6 +16,7 @@ from jobservice.application import Dispatcher, ParamsInvalid, Registry, ToolCont
 from jobservice.application.weather import WeatherData, WeatherError, WeatherQuery
 from jobservice.domain import JobStatus
 from jobservice.tools import WeatherTool
+from jobservice.tools.weather import implausible
 from openapi_contract import openapi
 
 CTX = ToolContext(correlation_id="corr-w1", deadline_s=17)
@@ -171,6 +172,48 @@ def test_provider_error_becomes_the_tool_error_unchanged():
     assert (result.error.code, result.error.message, result.error.retryable) == (
         codes.WEATHER_SERVICE_UNAVAILABLE, "It is down.", True)
     assert result.error.details == {"cause": "http_5xx", "attempts": 1, "elapsed_ms": 12}
+
+
+# ---- plausibility of the provider's values -> INVALID_DATA (item 6.3) --------------------------------------
+@pytest.mark.parametrize(
+    "units, changes, field",
+    [
+        ("metric", {"temperature": 289.64}, "temperature"),  # Kelvin sent as °C: the regression of item 6.3
+        ("metric", {"temperature": -100.1}, "temperature"),
+        ("metric", {"temperature": 70.1}, "temperature"),
+        ("imperial", {"temperature": 289.64}, "temperature"),  # 143 °C
+        ("imperial", {"temperature": -148.5}, "temperature"),
+        ("metric", {"humidity_pct": 100.5}, "humidity_pct"),
+        ("metric", {"humidity_pct": -1.0}, "humidity_pct"),
+        ("metric", {"pressure_hpa": 0.0}, "pressure"),
+        ("metric", {"wind_speed": -0.1}, "wind_speed"),
+    ],
+)
+def test_implausible_value_is_refused_with_invalid_data_and_our_field_name(units, changes, field):
+    # Arrange
+    provider = StubProvider(replace(ADDIS, **changes))
+    # Act
+    result = run({"city": "Addis Ababa", "units": units}, provider)
+    # Assert
+    assert not result.ok
+    assert result.error.code == codes.INVALID_DATA and result.error.details["field"] == field
+    assert implausible(replace(ADDIS, **changes), units)[0] == field
+
+
+@pytest.mark.parametrize(
+    "units, changes",
+    [
+        ("metric", {"temperature": -100.0, "humidity_pct": 0.0}),
+        ("metric", {"temperature": 70.0, "humidity_pct": 100.0}),
+        ("imperial", {"temperature": -148.0}),  # = −100 °C
+        ("imperial", {"temperature": 158.0}),  # = +70 °C
+        ("metric", {"wind_speed": 0.0}),
+        ("metric", {"wind_speed": None}),
+    ],
+)
+def test_values_on_the_edges_of_the_plausible_ranges_are_accepted(units, changes):
+    assert implausible(replace(ADDIS, **changes), units) is None
+    assert run({"city": "Addis Ababa", "units": units}, StubProvider(replace(ADDIS, **changes))).ok
 
 
 # ---- through the Dispatcher: the Job and its history (memory and SQLite) ------------------------------
