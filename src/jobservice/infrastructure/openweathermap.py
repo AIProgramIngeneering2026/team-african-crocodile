@@ -8,6 +8,8 @@ The adapter translates our `WeatherQuery` into this request and the answer into 
 `WeatherError` with our code. The provider's URL, key, JSON field names and status codes never leave this module.
 Before anything is read from an answer it is checked against the contract (item 6.2): a weather answer is
 `200 OK` + `Content-Type: application/json`; the provider's error statuses become our codes.
+Waiting is bounded (item 6.4): connect 3 s, 10 s for the whole answer, and never past the budget of the operation
+(17 s = ToolContext.deadline_s): every wait is `min(its own timeout, what is left of the budget)`.
 The API key is sent only to the provider: it is never logged and never put into an error.
 
 HTTP client: `urllib.request` from the standard library (ADR-0001 rules 2–3, ADR-0006).
@@ -35,13 +37,15 @@ logger = logging.getLogger("jobservice.weather")
 DEFAULT_BASE_URL = "https://api.openweathermap.org/data/2.5"
 MAX_BODY_BYTES = 1024 * 1024  # card K7: a bigger answer is refused, not read into memory
 USER_AGENT = "jobservice-get_weather/1"
+_CHUNK_BYTES = 64 * 1024
 
 _CONFIGURATION_MESSAGE = "The weather service is not configured correctly. Please tell the operator of the service."
 _MALFORMED_MESSAGE = "The weather service sent an answer that does not match its contract. No data returned."
 _RETRY_HINT = "No data returned. You can retry with a new Idempotency-Key."
 _UNAVAILABLE_MESSAGES = {
-    "connect_timeout": "Could not connect to the weather service in time. " + _RETRY_HINT,
+    "connect_timeout": "Could not connect to the weather service in {connect_s:g} s. " + _RETRY_HINT,
     "read_timeout": "Request timed out after {read_s:g} s. " + _RETRY_HINT,
+    "deadline_exceeded": "The weather service did not answer within {budget_s:g} s. " + _RETRY_HINT,
     "connection_error": "The connection to the weather service failed. " + _RETRY_HINT,
     "http_5xx": "The weather service is temporarily unavailable. " + _RETRY_HINT,
     "unexpected_status": "The weather service answered with an unexpected status. " + _RETRY_HINT,
@@ -55,12 +59,16 @@ class OpenWeatherMapSettings:
 
     api_key: str | None = field(default=None, repr=False)  # repr=False: printing the settings never shows the key
     base_url: str = DEFAULT_BASE_URL
-    timeout_s: float = 10.0  # one socket timeout for connect and every read (one attempt, no retry yet)
+    connect_timeout_s: float = 3.0  # TCP + TLS (requirements, scenario 5)
+    read_timeout_s: float = 10.0  # the whole answer: status line, headers and body
+    total_budget_s: float = 17.0  # the whole operation; the Job's own budget (ctx.deadline_s) may be shorter
     max_body_bytes: int = MAX_BODY_BYTES
 
     def __post_init__(self) -> None:
         if urllib.parse.urlsplit(self.base_url).scheme not in ("http", "https"):
             raise ValueError("OWM_BASE_URL must start with http:// or https://")
+        if min(self.connect_timeout_s, self.read_timeout_s, self.total_budget_s) <= 0:
+            raise ValueError("timeouts and the budget must be positive")
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "OpenWeatherMapSettings":
@@ -96,13 +104,88 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _Timer:
+    """The time limits of ONE attempt (item 6.4), never later than the deadline of the whole operation.
+
+    urllib has one socket timeout for everything; we need two: `connect_timeout_s` for TCP + TLS, then
+    `read_timeout_s` for the whole answer — status line, headers and body. `_TimedConnections` calls `connected()`
+    as soon as the connection is up; `arm()` runs before every read of the body, so a body that drips in byte by
+    byte is cut off as well (a plain socket timeout would never fire: every single read is quick).
+    """
+
+    def __init__(self, settings: OpenWeatherMapSettings, deadline: float, clock: Callable[[], float]) -> None:
+        self._read_timeout_s = settings.read_timeout_s
+        self._deadline = deadline
+        self._clock = clock
+        left = deadline - clock()
+        self.connect_s = min(settings.connect_timeout_s, left)
+        self._connect_cut_by_budget = settings.connect_timeout_s > left
+        self._sock: Any = None
+        self._answer_by = deadline
+        self._answer_cut_by_budget = True
+
+    def connected(self, sock: Any) -> None:
+        self._sock = sock
+        own_limit = self._clock() + self._read_timeout_s
+        self._answer_by = min(own_limit, self._deadline)
+        self._answer_cut_by_budget = self._deadline < own_limit
+        sock.settimeout(max(self._answer_by - self._clock(), 0.001))  # status line and headers
+
+    def arm(self) -> None:
+        """The next read may wait only for what is left of the answer time. None left -> TimeoutError."""
+        left = self._answer_by - self._clock()
+        if left <= 0:
+            raise TimeoutError("the time for the answer is used up")
+        if self._sock.fileno() >= 0:  # -1: the answer is complete and http.client has already closed the socket
+            self._sock.settimeout(left)
+
+    def connect_cause(self) -> str:
+        return "deadline_exceeded" if self._connect_cut_by_budget else "connect_timeout"
+
+    def answer_cause(self) -> str:
+        return "deadline_exceeded" if self._answer_cut_by_budget else "read_timeout"
+
+
+class _TimedConnections:
+    """Mixin for urllib's HTTP(S)Handler. urllib creates the connection inside `do_open(http_class, req)`; we give it
+    a factory whose connection connects within the connect timeout and then switches the socket to the answer
+    timeout (`_Timer.connected`). Only `urllib.request` is used (ADR-0001 rule 3)."""
+
+    def __init__(self, timer: _Timer) -> None:
+        super().__init__()
+        self._timer = timer
+
+    def do_open(self, http_class: Any, req: Any, **http_conn_args: Any) -> Any:
+        timer = self._timer
+
+        def timed_connection(host: str, timeout: Any = None, **kwargs: Any) -> Any:
+            connection = http_class(host, timeout=timer.connect_s, **kwargs)
+            connect = connection.connect
+
+            def connect_then_wait_for_the_answer() -> None:
+                connect()  # TCP (and TLS): within the connect timeout
+                timer.connected(connection.sock)  # from now on: the time for the answer
+
+            connection.connect = connect_then_wait_for_the_answer
+            return connection
+
+        return super().do_open(timed_connection, req, **http_conn_args)  # type: ignore[misc]
+
+
+class _TimedHTTPHandler(_TimedConnections, urllib.request.HTTPHandler):
+    pass
+
+
+class _TimedHTTPSHandler(_TimedConnections, urllib.request.HTTPSHandler):
+    pass
+
+
 class OpenWeatherMapAdapter:
     """Implements `WeatherProvider` (application/weather.py) on top of OpenWeatherMap."""
 
     def __init__(self, settings: OpenWeatherMapSettings, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._s = settings
         self._clock = clock
-        self._opener = urllib.request.build_opener(_NoRedirects())
 
     # ---- WeatherProvider -----------------------------------------------------------------------------
     def current(self, query: WeatherQuery, *, budget_s: float, correlation_id: str) -> WeatherData:
@@ -114,18 +197,20 @@ class OpenWeatherMapAdapter:
         shown = self._url(params)  # what we log: the same request without the key
         url = self._url({**params, "appid": self._s.api_key})
         started = self._clock()
-        outcome = self._attempt(url, query, timeout_s=min(self._s.timeout_s, budget_s))
+        budget_s = min(budget_s, self._s.total_budget_s)
+        deadline = started + budget_s  # nothing of this operation waits past this moment
+        outcome = self._attempt(url, query, deadline)
         self._log(outcome, shown, started, correlation_id)
         if outcome.data is not None:
             return outcome.data
         if outcome.error is not None:
             raise outcome.error
-        raise self._unavailable(outcome.cause or "connection_error", attempts=1, started=started)
+        raise self._unavailable(outcome.cause or "connection_error", attempts=1, started=started, budget_s=budget_s)
 
     # ---- one HTTP attempt ----------------------------------------------------------------------------
-    def _attempt(self, url: str, query: WeatherQuery, *, timeout_s: float) -> _Outcome:
+    def _attempt(self, url: str, query: WeatherQuery, deadline: float) -> _Outcome:
         try:
-            status, headers, body = self._fetch(url, timeout_s)
+            status, headers, body = self._fetch(url, deadline)
         except _NoAnswer as exc:
             return _Outcome(label=exc.cause, cause=exc.cause)
         except WeatherError as exc:  # the body was too large: refused before it was read into memory
@@ -164,45 +249,63 @@ class OpenWeatherMapAdapter:
             return _Outcome(label=label, cause="http_5xx")
         return _Outcome(label=label, cause="unexpected_status")  # another 2xx, a 3xx we did not follow, other 4xx
 
-    def _fetch(self, url: str, timeout_s: float) -> tuple[int, Any, bytes]:
+    def _fetch(self, url: str, deadline: float) -> tuple[int, Any, bytes]:
         """GET `url`. Returns (status, headers, body) for ANY status; raises _NoAnswer when nothing usable came."""
+        timer = _Timer(self._s, deadline, self._clock)
+        if timer.connect_s <= 0:
+            raise _NoAnswer("deadline_exceeded")  # no time is left even to connect
+        opener = urllib.request.build_opener(_TimedHTTPHandler(timer), _TimedHTTPSHandler(timer), _NoRedirects())
         request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
         try:
-            with self._opener.open(request, timeout=timeout_s) as response:
-                return response.status, response.headers, self._read_body(response)
+            with opener.open(request, timeout=timer.connect_s) as response:
+                return response.status, response.headers, self._read_body(response, timer)
         except (_NoAnswer, WeatherError):
             raise
         except urllib.error.HTTPError as exc:  # a status >= 400, or a redirect we did not follow
             exc.close()
             return exc.code, exc.headers, b""
         except urllib.error.URLError as exc:  # nothing was received: DNS, refused, connect timeout, TLS
-            raise _NoAnswer("connect_timeout" if isinstance(exc.reason, TimeoutError) else "connection_error") from exc
-        except TimeoutError as exc:  # connected, but the answer did not come in time
-            raise _NoAnswer("read_timeout") from exc
+            cause = timer.connect_cause() if isinstance(exc.reason, TimeoutError) else "connection_error"
+            raise _NoAnswer(cause) from exc
+        except TimeoutError as exc:  # connected, but the whole answer did not come in time
+            raise _NoAnswer(timer.answer_cause()) from exc
         except Exception as exc:  # noqa: BLE001 — reset, bad status line, cut chunk: the answer is broken.
             # http.client's exceptions cannot be named here: ADR-0001 rule 3 keeps `http` out of infrastructure/.
             raise _NoAnswer("connection_error") from exc
 
-    def _read_body(self, response: Any) -> bytes:
+    def _read_body(self, response: Any, timer: _Timer) -> bytes:
+        """At most `max_body_bytes`; every read waits only for what is left of the time for the answer."""
         limit = self._s.max_body_bytes
         declared = _content_length(response.headers)
         if declared is not None and declared > limit:
             raise _malformed("body", f"is larger than {limit} bytes")
-        body = response.read(limit + 1)
-        if len(body) > limit:
-            raise _malformed("body", f"is larger than {limit} bytes")
-        if declared is not None and len(body) < declared:
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            timer.arm()
+            chunk = response.read1(_CHUNK_BYTES)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > limit:
+                raise _malformed("body", f"is larger than {limit} bytes")
+            chunks.append(chunk)
+            if declared is not None and size >= declared:
+                break  # everything that was announced has arrived
+        if declared is not None and size < declared:
             raise _NoAnswer("connection_error")  # the connection closed before the announced body came
-        return body
+        return b"".join(chunks)
 
     # ---- helpers -------------------------------------------------------------------------------------
     def _url(self, params: Mapping[str, str]) -> str:
         query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
         return f"{self._s.base_url.rstrip('/')}/weather?{query}"
 
-    def _unavailable(self, cause: str, *, attempts: int, started: float) -> WeatherError:
+    def _unavailable(self, cause: str, *, attempts: int, started: float, budget_s: float) -> WeatherError:
         details = {"cause": cause, "attempts": attempts, "elapsed_ms": round((self._clock() - started) * 1000)}
-        message = _UNAVAILABLE_MESSAGES[cause].format(read_s=self._s.timeout_s)
+        message = _UNAVAILABLE_MESSAGES[cause].format(
+            connect_s=self._s.connect_timeout_s, read_s=self._s.read_timeout_s, budget_s=budget_s
+        )
         return WeatherError(codes.WEATHER_SERVICE_UNAVAILABLE, message, details=details, retryable=True)
 
     def _log(self, outcome: _Outcome, shown: str, started: float, correlation_id: str, attempt: int = 1) -> None:

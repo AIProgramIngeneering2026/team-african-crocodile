@@ -60,6 +60,7 @@
 | К9 | После перезапуска незавершённые Job становятся `JOB_INTERRUPTED` | `test_storage.py`, `test_villainies.py` (З2), `test_bootstrap.py` |
 | К10 | Сквозной путь через настоящий сокет | `test_api_server.py` |
 | К11 | Ответ поставщика с правильными статусом и заголовками, но с неправдоподобными данными (Кельвины при `units=metric`) не становится успешным результатом: Job `error`, `INVALID_DATA`, `result = null` | `tests/integration/test_weather_content.py`, `test_weather_tool.py` |
+| К12 | Поставщик завис или отвечает слишком медленно (тело «капает»): Job завершается сам, не позже таймаута ответа или общего бюджета операции, `WEATHER_SERVICE_UNAVAILABLE` с `cause` | `tests/integration/test_weather_timeouts.py` |
 
 Найденный баг сначала закрепляем тестом, который падает, и только потом исправляем: исправление и тест
 идут в одном коммите.
