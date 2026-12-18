@@ -1,6 +1,7 @@
 """Running the service: a threaded WSGI server from the standard library + JSON logs.
 
 Configuration comes from environment variables (README "Запуск сервиса"):
+    JOBSERVICE_DATABASE_URL  postgresql://user:password@host:5432/db  (Practice 7; wins over JOBSERVICE_DB)
     JOBSERVICE_DB         path to the SQLite file          (default: var/jobservice.db)
     JOBSERVICE_HOST       interface to listen on            (default: 127.0.0.1)
     JOBSERVICE_PORT       port                              (default: 8000)
@@ -13,7 +14,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from socketserver import ThreadingMixIn
 from typing import Any
@@ -30,10 +31,17 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
+    database_url: str | None = field(default=None, repr=False)  # repr=False: the URL holds the password
+
+    @property
+    def target(self) -> str:
+        """The database the service uses: the PostgreSQL URL if set, else the SQLite file (ADR-0008)."""
+        return self.database_url or self.db_path
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            database_url=os.environ.get("JOBSERVICE_DATABASE_URL") or None,
             db_path=os.environ.get("JOBSERVICE_DB", cls.db_path),
             host=os.environ.get("JOBSERVICE_HOST", cls.host),
             port=int(os.environ.get("JOBSERVICE_PORT", cls.port)),
@@ -63,6 +71,9 @@ SECRET_ENV_VARS = ("OWM_API_KEY",)
 
 
 def protect_secrets(environ: Any = None) -> None:
+    """Register the keys listed above. The database password is NOT masked this way: a local password is often a
+    plain word ("jobservice") that would be masked everywhere; it never reaches the log because the URL is only
+    ever logged through `storage.describe`, which drops it, and driver messages do not contain it."""
     env = os.environ if environ is None else environ
     for name in SECRET_ENV_VARS:
         register_secret(env.get(name))
@@ -118,13 +129,14 @@ def make_http_server(app: Any, host: str, port: int) -> WSGIServer:
 
 def serve(settings: Settings) -> None:
     from jobservice.bootstrap import build_app  # imported here: `migrate` must work without building the app
+    from jobservice.infrastructure.storage import describe
 
     protect_secrets()
     configure_logging(settings.log_level)
     log = logging.getLogger("jobservice.server")
-    app = build_app(settings.db_path)  # checks migrations, runs restart recovery before the socket opens
+    app = build_app(settings.target)  # checks migrations, runs restart recovery before the socket opens
     server = make_http_server(app, settings.host, settings.port)
-    log.info("listening", extra={"host": settings.host, "port": server.server_port, "db": settings.db_path})
+    log.info("listening", extra={"host": settings.host, "port": server.server_port, "db": describe(settings.target)})
     try:
         server.serve_forever()
     except KeyboardInterrupt:

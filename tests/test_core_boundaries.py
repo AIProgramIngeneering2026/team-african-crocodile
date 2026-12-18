@@ -142,12 +142,24 @@ def test_database_only_in_infrastructure_and_http_only_in_api(path):
         assert not bad, f"{rel} knows HTTP: {bad}"
 
 
+# ADR-0008: the ONLY third-party runtime package is the PostgreSQL driver, and only infrastructure/ may import it.
+RUNTIME_DEPENDENCIES_OF_INFRASTRUCTURE = {"psycopg"}
+
+
 def test_no_third_party_runtime_dependency():
-    """ADR-0006: the service runs on the standard library only (tests may use pytest/yaml/jsonschema)."""
-    allowed = set(sys.stdlib_module_names) | {"jobservice"}
+    """ADR-0006 + ADR-0008: the standard library only, except psycopg in infrastructure/ (tests may use more)."""
+    stdlib = set(sys.stdlib_module_names) | {"jobservice"}
     for path in ALL_FILES:
+        rel = path.relative_to(SRC)
+        allowed = stdlib | (RUNTIME_DEPENDENCIES_OF_INFRASTRUCTURE if rel.parts[0] == "infrastructure" else set())
         outside = {m.split(".")[0] for m in imports_of(path)} - allowed
-        assert not outside, f"{path.relative_to(SRC)} imports {outside}"
+        assert not outside, f"{rel} imports {outside}"
+
+
+def test_the_postgres_driver_is_refused_outside_infrastructure():
+    source = "import psycopg"
+    outside = {m.split(".")[0] for m in resolve_imports(source, "jobservice.application.dispatcher")}
+    assert outside - set(sys.stdlib_module_names) == {"psycopg"}  # the rule above would reject this module
 
 
 def test_domain_imports_nothing_from_other_layers():

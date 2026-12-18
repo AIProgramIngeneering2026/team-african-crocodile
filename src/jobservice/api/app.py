@@ -1,7 +1,7 @@
 """HTTP API — a thin WSGI layer over the Dispatcher (Practice 4).
 
 The contract is `docs/api/openapi.yaml` (contract-first). This module only:
-  * routes the three documented operations (`ROUTES`, checked against openapi.yaml by tests);
+  * routes the documented operations (`ROUTES`, checked against openapi.yaml by tests);
   * applies the HTTP-only checks in the contract's order: media type (415), body size (413),
     Idempotency-Key (400), JSON shape (400) — everything after that is decided by the Dispatcher;
   * maps errors to status codes in ONE table (`STATUS_BY_CODE`) and ONE body format (`ErrorResponse`);
@@ -97,6 +97,8 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", "/jobs", "create_job"),
     _route("GET", "/jobs/{job_id}", "get_job"),
     _route("GET", "/health", "health"),
+    _route("GET", "/health/live", "health_live"),
+    _route("GET", "/health/ready", "health_ready"),
 )
 
 
@@ -189,14 +191,26 @@ class JobServiceApp:
         job = self._dispatcher.get(job_id)
         return Response(200, job_to_dto(job), {}, job_id=job.id)
 
-    # ---- GET /health ------------------------------------------------------------------------------
-    def health(self, environ: dict[str, Any], correlation_id: str) -> Response:
+    # ---- GET /health/live, /health/ready, /health (docs/observability.md, section 4) ----------------
+    def health_live(self, environ: dict[str, Any], correlation_id: str) -> Response:
+        """Liveness: the process answers HTTP. Touches neither the database nor OpenWeatherMap: an outage of
+        either must not make the orchestrator restart a healthy process (restarting would not fix them)."""
+        return Response(200, {"status": "ok", "version": self._version}, {})
+
+    def health_ready(self, environ: dict[str, Any], correlation_id: str) -> Response:
+        """Readiness: requests can be served — the database answers and has our schema. A fresh connection
+        every call, so readiness comes back by itself once the database is back. Not OpenWeatherMap: without it
+        only `weather_report` fails (with a documented error), the rest of the service works."""
         try:
             self._storage.ping()
         except StorageUnavailable:
             body = {"status": "unavailable", "checks": {"database": "unavailable"}, "version": self._version}
-            return Response(503, body, {})
+            return Response(503, body, {"Retry-After": "1"})
         return Response(200, {"status": "ok", "checks": {"database": "ok"}, "version": self._version}, {})
+
+    def health(self, environ: dict[str, Any], correlation_id: str) -> Response:
+        """Kept for clients of Practices 4–6: the same rule as readiness."""
+        return self.health_ready(environ, correlation_id)
 
     # ---- HTTP-only checks -------------------------------------------------------------------------
     @staticmethod

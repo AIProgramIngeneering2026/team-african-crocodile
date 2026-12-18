@@ -1,11 +1,13 @@
 """Fixtures. Helper classes live in tests/helpers.py; the HTTP client in tests/api_client.py.
 
-`repo` is parametrised: every test that uses it (Dispatcher, Tools, villainies) runs twice — against
-InMemoryJobRepository and against SqliteJobRepository on a freshly migrated database (ADR-0005, decision 5).
+`repo` is parametrised: every test that uses it (Dispatcher, Tools, villainies) runs against
+InMemoryJobRepository, SqliteJobRepository on a freshly migrated database (ADR-0005, decision 5) and — when
+JOBSERVICE_TEST_DATABASE_URL is set (CI, `make test-postgres`) — PostgresJobRepository in a fresh schema (ADR-0008).
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -33,10 +35,19 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.fixture(params=["memory", "sqlite"])
+REPO_KINDS = ["memory", "sqlite"] + (["postgres"] if os.environ.get("JOBSERVICE_TEST_DATABASE_URL") else [])
+
+
+@pytest.fixture(params=REPO_KINDS)
 def repo(request: pytest.FixtureRequest, tmp_path: Path):
     if request.param == "memory":
         return InMemoryJobRepository()
+    if request.param == "postgres":
+        from jobservice.infrastructure import storage
+
+        url = request.getfixturevalue("pg_url")
+        storage.migrate(url)
+        return storage.open_repository(url)
     path = tmp_path / "repo.db"
     migrate(path)
     return SqliteJobRepository(path)
@@ -121,3 +132,30 @@ def service_log():
     yield lines
     root.removeHandler(handler)
     root.setLevel(old_level)
+
+
+# ---- PostgreSQL (Practice 7, ADR-0008) ------------------------------------------------------------------
+# CI and `make test-postgres` set JOBSERVICE_TEST_DATABASE_URL (a database the tests may fill and empty).
+# Without it the PostgreSQL cases are skipped, so `make test` still works with nothing installed.
+PG_TEST_URL_VAR = "JOBSERVICE_TEST_DATABASE_URL"
+
+
+@pytest.fixture
+def pg_url():
+    """A PostgreSQL URL whose search_path is a fresh, empty schema — dropped after the test."""
+    import os
+    import uuid
+    from urllib.parse import quote
+
+    base = os.environ.get(PG_TEST_URL_VAR)
+    if not base:
+        pytest.skip(f"{PG_TEST_URL_VAR} is not set (PostgreSQL tests run in CI and with `make test-postgres`)")
+    import psycopg
+
+    schema = f"t_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(base, autocommit=True) as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+    separator = "&" if "?" in base else "?"
+    yield f"{base}{separator}options={quote(f'-c search_path={schema}')}"
+    with psycopg.connect(base, autocommit=True) as conn:
+        conn.execute(f'DROP SCHEMA "{schema}" CASCADE')

@@ -105,7 +105,8 @@ python -m jobservice status              # версия схемы и непри
 python -m jobservice serve               # http://127.0.0.1:8000; без миграций не стартует
 ```
 
-Настройки — переменные окружения: `JOBSERVICE_DB` (файл SQLite, по умолчанию `var/jobservice.db`),
+Настройки — переменные окружения: `JOBSERVICE_DATABASE_URL` (PostgreSQL, `postgresql://user:password@host:5432/db`;
+если задана — сервис работает с PostgreSQL, ADR-0008), иначе `JOBSERVICE_DB` (файл SQLite, по умолчанию `var/jobservice.db`),
 `JOBSERVICE_HOST` (`127.0.0.1`), `JOBSERVICE_PORT` (`8000`), `JOBSERVICE_LOG_LEVEL` (`INFO`).
 Для `get_weather`: `OWM_API_KEY` (ключ OpenWeatherMap) и `OWM_BASE_URL` (по умолчанию
 `https://api.openweathermap.org/data/2.5`; тесты подставляют адрес fake). Без ключа сервис стартует, но Job
@@ -134,7 +135,8 @@ curl -i -X POST http://127.0.0.1:8000/jobs \
 # если поставщик не ответил или ответил не по контракту — status error и error.code (docs/openweathermap.md)
 
 curl -i http://127.0.0.1:8000/jobs/<id>     # состояние и результат; переживает перезапуск сервиса
-curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"database":"ok"}}
+curl -i http://127.0.0.1:8000/health/live   # 200 while the process answers (no database)
+curl -i http://127.0.0.1:8000/health/ready  # 200 {"status":"ok","checks":{"database":"ok"}}; 503 without the database
 ```
 
 Контракт API — [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1, версия 1.1.0). Код проверяется по
@@ -155,7 +157,9 @@ curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"data
 | `src/jobservice/infrastructure/memory_job_repository.py` | Хранение в памяти — только для модульных тестов |
 | `src/jobservice/api/app.py` | HTTP API (WSGI): маршруты, проверки HTTP, таблица «код ошибки → статус» |
 | `src/jobservice/api/dto.py` | DTO ответа: Job и единое тело ошибки |
-| `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` |
+| `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` / `transfer` |
+| `src/jobservice/infrastructure/migrations_postgres/*.sql`, `postgres_*.py`, `storage.py` | PostgreSQL: миграции, репозиторий, выбор хранилища (ADR-0008) |
+| `src/jobservice/infrastructure/transfer.py`, `docs/storage-transfer.md` | Перенос Job из SQLite в PostgreSQL |
 | `src/jobservice/tools/` | Tool `convert_unit`, `get_weather` (`weather.py`) и `transform_text` |
 | `src/jobservice/application/weather.py` | Порт `WeatherProvider`: что Tool погоды получает от поставщика (`WeatherData`, `WeatherError`) |
 | `src/jobservice/infrastructure/openweathermap.py` | `OpenWeatherMapAdapter`: единственное место, которое знает OpenWeatherMap |

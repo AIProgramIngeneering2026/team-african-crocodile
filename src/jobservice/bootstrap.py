@@ -6,8 +6,9 @@ from OWM_BASE_URL / OWM_API_KEY; tests pass their own provider (`weather=`), e.g
 The service starts without a key: only `get_weather` Jobs need it (they end with SERVICE_CONFIGURATION_ERROR).
 
 Practice 4: the service runs on `SqliteJobRepository` (`build_app`); `InMemoryJobRepository` stays for unit tests
-(ADR-0005, ADR-0006). The schema is created only by migrations: `build_app` checks that the database is current
-and refuses to start otherwise — it never creates tables itself.
+(ADR-0005, ADR-0006). Practice 7: a `postgresql://` URL gives `PostgresJobRepository` instead (ADR-0008).
+The schema is created only by migrations: `build_app` checks that the database is current and refuses to start
+otherwise — it never creates tables itself.
 """
 
 from __future__ import annotations
@@ -20,10 +21,9 @@ from jobservice.application.dispatcher import Clock, Dispatcher
 from jobservice.application.ports import JobRepository
 from jobservice.application.registry import Registry
 from jobservice.application.weather import WeatherProvider
+from jobservice.infrastructure import storage
 from jobservice.infrastructure.memory_job_repository import InMemoryJobRepository
-from jobservice.infrastructure.migrator import assert_current
 from jobservice.infrastructure.openweathermap import OpenWeatherMapAdapter, OpenWeatherMapSettings
-from jobservice.infrastructure.sqlite_job_repository import SqliteJobRepository
 from jobservice.tools.text_transform import TextTransformTool
 from jobservice.tools.unit_converter import UnitConverterTool
 from jobservice.tools.weather import WeatherTool
@@ -57,8 +57,9 @@ def build_app(
     clock: Clock | None = None,
     weather: WeatherProvider | None = None,
 ) -> JobServiceApp:
-    """The production wiring: migrated SQLite database -> repository -> Dispatcher -> HTTP API."""
-    assert_current(db_path)  # raises SchemaNotCurrent: run `python -m jobservice migrate`
-    repository = SqliteJobRepository(db_path)
+    """The production wiring: migrated database (a SQLite file or a postgresql:// URL) -> repository ->
+    Dispatcher -> HTTP API."""
+    storage.assert_current(db_path)  # raises SchemaNotCurrent: run `python -m jobservice migrate`
+    repository = storage.open_repository(db_path)
     dispatcher = build_dispatcher(repository, clock=clock, weather=weather)
     return JobServiceApp(dispatcher, repository, version=__version__)
