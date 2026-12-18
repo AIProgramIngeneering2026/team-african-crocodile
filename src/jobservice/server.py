@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -127,6 +128,10 @@ def make_http_server(app: Any, host: str, port: int) -> WSGIServer:
     return make_server(host, port, app, server_class=_ThreadingWSGIServer, handler_class=_QuietHandler)
 
 
+def _stop_on_sigterm(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
 def serve(settings: Settings) -> None:
     from jobservice.bootstrap import build_app  # imported here: `migrate` must work without building the app
     from jobservice.infrastructure.storage import describe
@@ -137,6 +142,7 @@ def serve(settings: Settings) -> None:
     app = build_app(settings.target)  # checks migrations, runs restart recovery before the socket opens
     server = make_http_server(app, settings.host, settings.port)
     log.info("listening", extra={"host": settings.host, "port": server.server_port, "db": describe(settings.target)})
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)  # `docker compose stop` sends SIGTERM: stop like on Ctrl-C
     try:
         server.serve_forever()
     except KeyboardInterrupt:

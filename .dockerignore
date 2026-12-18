@@ -1,0 +1,20 @@
+# Only requirements.txt and src/ go into the image; keep everything else (and every secret) out of the context.
+.git
+.github
+.venv
+.vscode
+.pytest_cache
+**/__pycache__
+**/*.pyc
+.env
+.env.*
+!.env.example
+var/
+*.db
+*.db-wal
+*.db-shm
+.coverage*
+coverage.xml
+htmlcov/
+tests/
+docs/
