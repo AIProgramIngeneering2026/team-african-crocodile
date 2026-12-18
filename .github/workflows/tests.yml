@@ -80,3 +80,52 @@ jobs:
             htmlcov/
             coverage.xml
           if-no-files-found: ignore
+  # Practice 7, tasks 7.5 and 7.3: from a clean checkout (no .env, no secrets) one command starts the service and
+  # PostgreSQL; then the database is stopped and started again while the service keeps running.
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clean clone — no .env, no personal tokens
+        run: test ! -e .env
+
+      - name: docker compose up (the command from README)
+        run: docker compose up -d --build --wait --wait-timeout 120
+
+      - name: Ready and live; a Job is created and read back
+        run: |
+          curl -fsS http://127.0.0.1:8000/health/ready
+          curl -fsS http://127.0.0.1:8000/health/live
+          id=$(curl -fsS -X POST http://127.0.0.1:8000/jobs -H 'Content-Type: application/json' \
+                 -H 'Idempotency-Key: ci-docker-smoke' \
+                 -d '{"operation":"convert_unit","params":{"value":25,"from_unit":"C","to_unit":"F"}}' \
+               | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["status"]=="done", j; print(j["id"])')
+          curl -fsS "http://127.0.0.1:8000/jobs/$id"
+
+      - name: Database stopped — readiness 503, liveness 200
+        run: |
+          docker compose stop db
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/ready)" = 503
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/live)" = 200
+
+      - name: Database started — readiness 200 again, the app was not restarted
+        run: |
+          started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q app)")
+          docker compose start db
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/ready) && [ "$code" = 200 ] && break
+            sleep 1
+          done
+          test "$code" = 200
+          test "$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q app)")" = "$started"
+
+      - name: Service log (no secrets in it)
+        if: always()
+        run: docker compose logs app
+
+      - name: docker compose down
+        if: always()
+        run: docker compose down -v

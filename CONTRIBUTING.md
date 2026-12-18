@@ -35,6 +35,10 @@ A work item is Done only when all six conditions are satisfied:
 тесты в случайном порядке под coverage.py, затем пороги покрытия: весь пакет ≥ 85 %, `domain/job.py` и
 `application/dispatcher.py` ≥ 90 %. Отчёт о покрытии лежит в артефакте `coverage-report` каждого запуска.
 
+С практики 7 в том же workflow есть вторая проверка, `docker`: из чистого клона без `.env` выполняет
+`docker compose up -d --build --wait`, создаёт Job, останавливает и снова запускает БД (readiness 503 → 200,
+liveness 200, сервис не перезапускался) и делает `docker compose down -v`. Её тоже стоит сделать обязательной.
+
 Чтобы красная проверка блокировала merge, владелец репозитория один раз настраивает правило для `main`
 (GitHub → Settings → Branches → Add branch ruleset / Branch protection rule):
 
