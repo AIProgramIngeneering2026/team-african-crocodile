@@ -1,0 +1,41 @@
+# Practice 7, task 7.5: the service and its PostgreSQL with one command (README, «Запуск в Docker»):
+#
+#     docker compose up -d --build --wait        # or: make up
+#
+# Works from a clean clone with no .env at all (local defaults below). To change anything, copy .env.example
+# to .env (git-ignored) — never put real passwords or OWM_API_KEY into this file.
+name: jobservice
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobservice}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobservice}   # local default; set your own in .env
+      POSTGRES_DB: ${POSTGRES_DB:-jobservice}
+    volumes:
+      - pgdata:/var/lib/postgresql/data      # Jobs survive `docker compose down` (not `down -v`)
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"     # only for `make test-postgres` and `transfer` from the host
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    image: jobservice:local
+    environment:
+      JOBSERVICE_DATABASE_URL: postgresql://${POSTGRES_USER:-jobservice}:${POSTGRES_PASSWORD:-jobservice}@db:5432/${POSTGRES_DB:-jobservice}
+      JOBSERVICE_LOG_LEVEL: ${JOBSERVICE_LOG_LEVEL:-INFO}
+      OWM_API_KEY: ${OWM_API_KEY:-}            # empty: weather_report Jobs end with SERVICE_CONFIGURATION_ERROR, the rest works
+    depends_on:
+      db:
+        condition: service_healthy             # migrations need the database; readiness is checked after that
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    # The healthcheck (readiness, /health/ready) is in the Dockerfile; `--wait` waits for it.
+
+volumes:
+  pgdata:
