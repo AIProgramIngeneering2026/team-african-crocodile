@@ -336,12 +336,51 @@ paths:
         '503':
           $ref: '#/components/responses/StorageUnavailable'
 
+  /health/live:
+    get:
+      tags: [health]
+      operationId: healthLive
+      summary: Liveness — the process answers
+      description: |
+        Always `200` while the process can answer HTTP. Does **not** touch the database or OpenWeatherMap:
+        restarting the process would not fix either of them (docs/observability.md, section 4).
+      responses:
+        '200':
+          description: The process is alive.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Liveness' }
+              example: { status: ok, version: 0.4.0 }
+  /health/ready:
+    get:
+      tags: [health]
+      operationId: healthReady
+      summary: Readiness — the service can serve requests (database reachable, schema present)
+      description: |
+        `200` when the database answers a query on table `jobs`; `503` otherwise. A new connection on every call:
+        readiness returns by itself after the database is back, without restarting the service.
+        Does not call OpenWeatherMap — an external outage must not take the whole service out of rotation.
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+              example: { status: ok, checks: { database: ok }, version: 0.4.0 }
+        '503':
+          description: The database is not available.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds before checking again. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+              example: { status: unavailable, checks: { database: unavailable }, version: 0.4.0 }
   /health:
     get:
       tags: [health]
       operationId: health
-      summary: Health check (process and database)
-      description: Does not call OpenWeatherMap — an external outage must not make our service "unhealthy".
+      summary: Health check (process and database) — the same rule as /health/ready
+      description: Kept for clients of Practices 4–6. Does not call OpenWeatherMap.
       responses:
         '200':
           description: Service and database are available.
@@ -351,6 +390,8 @@ paths:
               example: { status: ok, checks: { database: ok }, version: 0.4.0 }
         '503':
           description: Database is not available.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds before checking again. }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Health' }
@@ -689,6 +730,12 @@ components:
               properties:
                 correlation_id: { type: string }
 
+    Liveness:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+        version: { type: string }
     Health:
       type: object
       required: [status, checks]

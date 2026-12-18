@@ -73,3 +73,18 @@ Tests: `tests/test_log_correlation.py` (also eight concurrent requests: their id
 Test with an artificial secret and an artificial document: `tests/test_log_secrets.py` — real requests (a failing
 weather call, a transformed and a refused document) leave no trace of either; code that logs the secret by
 mistake writes `***`.
+
+## 4. Liveness and readiness (item 7.3)
+
+| Check | Answers | Depends on | Why |
+|---|---|---|---|
+| `GET /health/live` | always `200 {"status":"ok"}` while the process answers HTTP | nothing: no database, no OpenWeatherMap | an orchestrator restarts a container whose liveness fails; restarting does not repair a database or an external API, it only adds a second outage |
+| `GET /health/ready` | `200` when the database answers `SELECT 1 FROM jobs`; otherwise `503` + `Retry-After: 1` | the database (reachable **and** migrated) | while it fails, traffic is not sent to the instance; every call opens a new connection, so readiness returns by itself when the database is back — no restart |
+| `GET /health` | the readiness rule | as readiness | kept for clients of Practices 4–6 |
+
+OpenWeatherMap is in neither check: without it only `weather_report` Jobs fail, with
+`WEATHER_SERVICE_UNAVAILABLE` / `WEATHER_TIMEOUT` (docs/openweathermap.md); the rest of the service works.
+
+Docker Compose uses readiness as the healthcheck of the `app` service (compose.yaml). Proof:
+`tests/test_health_probes.py` — the real PostgreSQL behind a relay that is cut and restored, the same app object
+before and after; the manual check with a stopped server is in the report.

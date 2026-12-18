@@ -135,7 +135,8 @@ curl -i -X POST http://127.0.0.1:8000/jobs \
 # если поставщик не ответил или ответил не по контракту — status error и error.code (docs/openweathermap.md)
 
 curl -i http://127.0.0.1:8000/jobs/<id>     # состояние и результат; переживает перезапуск сервиса
-curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"database":"ok"}}
+curl -i http://127.0.0.1:8000/health/live   # 200 while the process answers (no database)
+curl -i http://127.0.0.1:8000/health/ready  # 200 {"status":"ok","checks":{"database":"ok"}}; 503 without the database
 ```
 
 Контракт API — [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1, версия 1.1.0). Код проверяется по
