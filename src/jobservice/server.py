@@ -19,6 +19,8 @@ from socketserver import ThreadingMixIn
 from typing import Any
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer, make_server
 
+from jobservice.application.observability import ContextFilter, redact, register_secret
+
 _STANDARD_RECORD_FIELDS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 
 
@@ -52,14 +54,31 @@ class JsonFormatter(logging.Formatter):
         entry.update({k: v for k, v in vars(record).items() if k not in _STANDARD_RECORD_FIELDS})
         if record.exc_info:
             entry["exception"] = self.formatException(record.exc_info)  # logs only, never the HTTP response
-        return json.dumps(entry, ensure_ascii=False, default=str)
+        # Last line of defence (item 7.2): a registered secret is masked wherever it slipped in, a traceback too.
+        return redact(json.dumps(entry, ensure_ascii=False, default=str))
+
+
+# Environment variables whose values must never appear in the log (docs/observability.md, section 3).
+SECRET_ENV_VARS = ("OWM_API_KEY",)
+
+
+def protect_secrets(environ: Any = None) -> None:
+    env = os.environ if environ is None else environ
+    for name in SECRET_ENV_VARS:
+        register_secret(env.get(name))
+
+
+def log_handler(stream: Any = None) -> logging.Handler:
+    """The service's handler: JSON lines + the request / Job context of every record (docs/observability.md)."""
+    handler = logging.StreamHandler(stream if stream is not None else sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(ContextFilter())
+    return handler
 
 
 def configure_logging(level: str) -> None:
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
-    root.handlers[:] = [handler]
+    root.handlers[:] = [log_handler()]
     root.setLevel(level)
 
 
@@ -100,6 +119,7 @@ def make_http_server(app: Any, host: str, port: int) -> WSGIServer:
 def serve(settings: Settings) -> None:
     from jobservice.bootstrap import build_app  # imported here: `migrate` must work without building the app
 
+    protect_secrets()
     configure_logging(settings.log_level)
     log = logging.getLogger("jobservice.server")
     app = build_app(settings.db_path)  # checks migrations, runs restart recovery before the socket opens

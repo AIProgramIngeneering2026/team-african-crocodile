@@ -96,3 +96,28 @@ def app(sql_repo: SqliteJobRepository, counting_tools: dict[str, CountingTool]) 
 @pytest.fixture
 def api(app: JobServiceApp) -> ApiClient:
     return ApiClient(app)
+
+
+@pytest.fixture
+def service_log():
+    """The JSON lines the service writes (server.log_handler: formatter + request/Job context), as dicts."""
+    import io
+    import json
+    import logging
+
+    from jobservice.server import log_handler
+
+    stream = io.StringIO()
+    handler = log_handler(stream)
+    root = logging.getLogger()
+    old_level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+
+    def lines() -> list[dict]:
+        return [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+
+    lines.raw = stream.getvalue  # type: ignore[attr-defined]
+    yield lines
+    root.removeHandler(handler)
+    root.setLevel(old_level)

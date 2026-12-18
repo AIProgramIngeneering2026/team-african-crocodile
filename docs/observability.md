@@ -1,0 +1,74 @@
+# Observability — the structured log (Practice 7)
+
+The service writes one JSON object per line to stderr (`server.JsonFormatter`). Every line has `ts` (UTC, ms),
+`level`, `logger` and `message`; the fields below come on top. Nothing else is needed to follow a Job: no
+tracing system, no metrics server.
+
+## 1. Job events (item 7.1)
+
+The Dispatcher writes one record per step of a Job's life (`application/dispatcher.py`, `job_event`).
+
+| `event` | When | Level | Extra fields |
+|---|---|---|---|
+| `job.created` | the Job is stored (`created`) | INFO | — |
+| `job.started` | the Tool is about to run (`running`) | INFO | — |
+| `job.finished` | the Tool finished: `done` | INFO | `outcome = done`, `error_code = null`, `duration_ms` |
+| `job.finished` | a foreseen refusal of the Tool (provider down, implausible data …) | WARNING | `outcome = error`, `error_code`, `duration_ms` |
+| `job.finished` | the Tool crashed or broke its contract | ERROR | `outcome = error`, `error_code = TOOL_INTERNAL_ERROR`, `duration_ms` |
+| `job.replayed` | a repeated `POST /jobs` with the same Idempotency-Key: the existing Job is returned, nothing runs | INFO | — |
+| `job.interrupted` | at startup: a Job left `created`/`running` by a stopped process | WARNING | `outcome = error`, `error_code = JOB_INTERRUPTED` |
+
+Every Job event also has `job_id`, `operation`, `tool_version`, `status` and `correlation_id` — the id of the
+request that created the Job.
+
+Example (`get_weather`, the provider did not answer in time):
+
+```json
+{"ts": "2026-12-18T07:12:03.418+00:00", "level": "WARNING", "logger": "jobservice.application.dispatcher",
+ "message": "job.finished 3f6c…(get_weather) WEATHER_SERVICE_UNAVAILABLE", "event": "job.finished",
+ "job_id": "3f6c…", "operation": "get_weather", "tool_version": "get_weather/1", "correlation_id": "a1b2c3d4e5f6",
+ "status": "error", "outcome": "error", "error_code": "WEATHER_SERVICE_UNAVAILABLE", "duration_ms": 612.4}
+```
+
+**Never in the log:** params and results of a Job (a `transform_text` param is a user's document), request bodies,
+the OpenWeatherMap key. Tests: `tests/test_job_events.py`.
+
+## 2. Linking records: correlation id and job_id (item 7.2)
+
+* **One correlation id per HTTP request.** `X-Correlation-Id` from the client if it matches
+  `^[A-Za-z0-9._-]{1,64}$`, otherwise a new 12-character id; it is returned in the `X-Correlation-Id` header and in
+  the error body.
+* **It crosses the boundaries of processing.** The HTTP layer opens `correlation_scope(id)`, the Dispatcher opens
+  `job_scope(job_id)` while a Tool runs (`application/observability.py`). `ContextFilter` on the service's handler
+  copies both into every record written inside — by a Tool, the OpenWeatherMap adapter or the storage — so no
+  function needs the id as a parameter.
+* **Every request has an access line** `event = http.request` with `correlation_id`, `method`, `path`, `status`,
+  `duration_ms`, and `job_id` when the request created, replayed or read a Job.
+* **Execution of a Job** (synchronous inside `POST /jobs`, ADR-0002) is logged under the id of the request that
+  created it; the Job keeps that id (`correlation_id` in the Job itself).
+* **A later status request** (`GET /jobs/{id}`) has its own correlation id; its access line names the same `job_id`.
+  A replayed `POST` is logged under its own id with `created_by_correlation_id` of the creator.
+
+How to follow one Job: `grep '"job_id": "<id>"'` — or filter the JSON lines by `job_id`; how to follow one request:
+filter by `correlation_id`.
+
+```text
+POST /jobs           correlation_id=create-req-1  http.request  job_id=J   status=201
+                     correlation_id=create-req-1  job.created / job.started / job.finished  job_id=J
+                     correlation_id=create-req-1  (records of the Tool and its adapter)     job_id=J
+GET /jobs/J          correlation_id=status-req-2  http.request  job_id=J   status=200
+```
+
+Tests: `tests/test_log_correlation.py` (also eight concurrent requests: their ids never mix).
+
+## 3. What never goes into the log (item 7.2)
+
+| Never logged | How it is kept out |
+|---|---|
+| Params and results of a Job (`transform_text` gets a user's document) | Job events and access lines carry only ids, codes and timings; no code logs a body |
+| The OpenWeatherMap key | the adapter logs the endpoint **without** `appid` (ADR-0007); and, as a last line of defence, the key is registered at startup (`server.protect_secrets`, `SECRET_ENV_VARS`) and `JsonFormatter` replaces it with `***` anywhere in the final line — message, fields, traceback |
+| Request bodies, SQL text, file paths in answers | unchanged since Practice 4: they go to the log only as error details, never to the client |
+
+Test with an artificial secret and an artificial document: `tests/test_log_secrets.py` — real requests (a failing
+weather call, a transformed and a refused document) leave no trace of either; code that logs the secret by
+mistake writes `***`.
