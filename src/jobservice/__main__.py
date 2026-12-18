@@ -1,8 +1,10 @@
-"""Command line: `python -m jobservice {migrate|status|serve}`.
+"""Command line: `python -m jobservice {migrate|status|serve|transfer}`.
 
     python -m jobservice migrate   apply pending migrations (creates the SQLite file if needed)
     python -m jobservice status    show the schema version and pending migrations
     python -m jobservice serve     start the HTTP API (refuses to start if migrations are pending)
+    python -m jobservice transfer --from FILE.db [--to URL]
+                                   copy the Jobs of a SQLite file into PostgreSQL (docs/storage-transfer.md)
 
 The database is JOBSERVICE_DATABASE_URL (postgresql://…) if set, else the SQLite file JOBSERVICE_DB (ADR-0008).
 `--db PATH_OR_URL` overrides both for any command; `--host` / `--port` for `serve`.
@@ -21,11 +23,13 @@ from jobservice.server import Settings, serve
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jobservice", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["migrate", "status", "serve"])
+    parser.add_argument("command", choices=["migrate", "status", "serve", "transfer"])
     parser.add_argument("--db", help="SQLite file or postgresql:// URL "
                         "(default: $JOBSERVICE_DATABASE_URL, else $JOBSERVICE_DB or var/jobservice.db)")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)
+    parser.add_argument("--from", dest="source", help="transfer: the SQLite file to read (it is not changed)")
+    parser.add_argument("--to", dest="dest", help="transfer: postgresql:// URL (default: the --db / env target)")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -47,11 +51,31 @@ def main(argv: list[str] | None = None) -> int:
             todo = storage.pending(target)
             print(f"{shown}: version {storage.current_version(target)}, "
                   f"pending: {', '.join(f'{m.version:04d}_{m.name}' for m in todo) or 'none'}")
+        elif args.command == "transfer":
+            return _transfer(args.source, args.dest or target)
         else:
             serve(settings)
     except (MigrationError, SchemaNotCurrent) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _transfer(source: str | None, dest: str) -> int:
+    from jobservice.infrastructure.transfer import TransferError, transfer  # needs psycopg: imported on use
+
+    if not source or not storage.is_postgres(dest):
+        print("error: transfer needs --from FILE.db and a postgresql:// target (--to or JOBSERVICE_DATABASE_URL)",
+              file=sys.stderr)
+        return 2
+    try:
+        report = transfer(source, dest)
+    except TransferError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"{source} -> {storage.describe(dest)}: jobs in source {report.jobs_in_source}, "
+          f"copied {report.jobs_copied}, skipped (already there) {report.jobs_skipped}, "
+          f"history records copied {report.history_copied}")
     return 0
 
 

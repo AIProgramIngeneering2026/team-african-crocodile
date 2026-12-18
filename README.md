@@ -156,7 +156,9 @@ curl -i http://127.0.0.1:8000/health        # 200 {"status":"ok","checks":{"data
 | `src/jobservice/infrastructure/memory_job_repository.py` | Хранение в памяти — только для модульных тестов |
 | `src/jobservice/api/app.py` | HTTP API (WSGI): маршруты, проверки HTTP, таблица «код ошибки → статус» |
 | `src/jobservice/api/dto.py` | DTO ответа: Job и единое тело ошибки |
-| `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` |
+| `src/jobservice/server.py`, `__main__.py` | Сервер, JSON-логи, команды `migrate` / `status` / `serve` / `transfer` |
+| `src/jobservice/infrastructure/migrations_postgres/*.sql`, `postgres_*.py`, `storage.py` | PostgreSQL: миграции, репозиторий, выбор хранилища (ADR-0008) |
+| `src/jobservice/infrastructure/transfer.py`, `docs/storage-transfer.md` | Перенос Job из SQLite в PostgreSQL |
 | `src/jobservice/tools/` | Tool `convert_unit`, `get_weather` (`weather.py`) и `transform_text` |
 | `src/jobservice/application/weather.py` | Порт `WeatherProvider`: что Tool погоды получает от поставщика (`WeatherData`, `WeatherError`) |
 | `src/jobservice/infrastructure/openweathermap.py` | `OpenWeatherMapAdapter`: единственное место, которое знает OpenWeatherMap |
