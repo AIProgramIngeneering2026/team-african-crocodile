@@ -41,6 +41,7 @@ from jobservice.application.errors import (
     UnknownOperation,
 )
 from jobservice.application.ports import DuplicateIdempotencyKey, JobRepository
+from jobservice.application.observability import job_scope
 from jobservice.application.registry import Registry
 from jobservice.application.tool import Tool, ToolContext, ToolResult
 from jobservice.domain.job import Job, JobError
@@ -144,7 +145,7 @@ class Dispatcher:
 
         existing = self._jobs.find_by_key(idempotency_key)
         if existing is not None:
-            return self._replay(existing, body_hash)
+            return self._replay(existing, body_hash, correlation_id)
 
         tool = self._registry.get(operation)
         if tool is None:
@@ -171,7 +172,7 @@ class Dispatcher:
             winner = self._jobs.find_by_key(idempotency_key)
             if winner is None:  # cannot happen with a correct repository
                 raise
-            return self._replay(winner, body_hash)
+            return self._replay(winner, body_hash, correlation_id)
         job_event(logging.INFO, "job.created", job)
 
         self._run(job, tool)
@@ -200,10 +201,14 @@ class Dispatcher:
 
     # ---- internals ----------------------------------------------------------------------------------
     @staticmethod
-    def _replay(existing: Job, body_hash: str) -> SubmitOutcome:
+    def _replay(existing: Job, body_hash: str, correlation_id: str | None) -> SubmitOutcome:
         if existing.request_hash != body_hash:
             raise IdempotencyKeyReused(existing.id)
-        job_event(logging.INFO, "job.replayed", existing)  # the Tool is not run again (ADR-0003)
+        # The Tool is not run again (ADR-0003). This record belongs to the CURRENT request; the request that
+        # created the Job stays visible as `created_by_correlation_id`.
+        job_event(logging.INFO, "job.replayed", existing,
+                  correlation_id=correlation_id or existing.correlation_id,
+                  created_by_correlation_id=existing.correlation_id)
         return SubmitOutcome(job=existing, replayed=True)
 
     def _run(self, job: Job, tool: Tool) -> None:
@@ -212,16 +217,17 @@ class Dispatcher:
         job_event(logging.INFO, "job.started", job)
 
         ctx = ToolContext(correlation_id=job.correlation_id, deadline_s=DEFAULT_DEADLINE_S)
-        try:
-            outcome = tool.execute(copy.deepcopy(dict(job.params)), ctx)
-        except Exception:  # noqa: BLE001 — any crash of a Tool becomes a Job error
-            logger.exception(
-                "tool crashed",
-                extra={"job_id": job.id, "correlation_id": job.correlation_id, "tool": tool.version},
-            )
-            job.fail(JobError(codes.TOOL_INTERNAL_ERROR, _TOOL_CRASH_MESSAGE), self._clock())
-        else:
-            self._finish(job, tool, outcome)
+        with job_scope(job.id):  # every record written by the Tool or its adapter gets this job_id (item 7.2)
+            try:
+                outcome = tool.execute(copy.deepcopy(dict(job.params)), ctx)
+            except Exception:  # noqa: BLE001 — any crash of a Tool becomes a Job error
+                logger.exception(
+                    "tool crashed",
+                    extra={"job_id": job.id, "correlation_id": job.correlation_id, "tool": tool.version},
+                )
+                job.fail(JobError(codes.TOOL_INTERNAL_ERROR, _TOOL_CRASH_MESSAGE), self._clock())
+            else:
+                self._finish(job, tool, outcome)
         # BaseException (process stop, KeyboardInterrupt) is deliberately not caught: the Job stays
         # `running` in storage and recover_interrupted() moves it to `error` on the next start.
         self._jobs.save(job)
@@ -271,7 +277,7 @@ def job_event(level: int, event: str, job: Job, **fields: Any) -> None:
         "job_id": job.id,
         "operation": job.operation,
         "tool_version": job.tool_version,
-        "correlation_id": job.correlation_id,
+        "correlation_id": job.correlation_id,  # the request that created the Job (a replay overrides it)
         "status": job.status.value,
         **fields,
     }

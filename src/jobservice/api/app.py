@@ -26,6 +26,7 @@ from jobservice import codes
 from jobservice.api.dto import error_body, job_to_dto
 from jobservice.application.dispatcher import Dispatcher, check_idempotency_key
 from jobservice.application.errors import ApplicationError, MalformedRequest
+from jobservice.application.observability import correlation_scope
 from jobservice.application.ports import JobStateConflict, StorageProbe, StorageUnavailable
 from jobservice.domain.job import InvalidJobTransition
 
@@ -76,6 +77,7 @@ class Response:
     status: int
     body: Any
     headers: Mapping[str, str]
+    job_id: str | None = None  # the Job this request created, replayed or read: goes to the access log (7.2)
 
 
 @dataclass(frozen=True)
@@ -109,13 +111,15 @@ class JobServiceApp:
     # ---- WSGI entry point -------------------------------------------------------------------------
     def __call__(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
         started = time.monotonic()
-        correlation_id = self._correlation_id(environ)
+        correlation_id = self._correlation_id(environ)  # one per HTTP request (item 7.2)
         method = environ.get("REQUEST_METHOD", "GET").upper()
         path = environ.get("PATH_INFO", "") or "/"
-        try:
-            response = self._dispatch(method, path, environ, correlation_id)
-        except Exception as exc:  # noqa: BLE001 — every failure becomes the unified error body
-            response = self._error_response(exc, correlation_id, method, path)
+        with correlation_scope(correlation_id):  # every record of this request carries the id
+            try:
+                response = self._dispatch(method, path, environ, correlation_id)
+            except Exception as exc:  # noqa: BLE001 — every failure becomes the unified error body
+                response = self._error_response(exc, correlation_id, method, path)
+            self._log_request(method, path, response, correlation_id, started)
 
         payload = json.dumps(response.body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         headers = {
@@ -127,15 +131,21 @@ class JobServiceApp:
             **response.headers,
         }
         start_response(f"{response.status} {_REASONS.get(response.status, '')}".strip(), list(headers.items()))
-        logger.info(
-            "%s %s -> %s",
-            method,
-            path,
-            response.status,
-            extra={"correlation_id": correlation_id, "status": response.status,
-                   "duration_ms": round((time.monotonic() - started) * 1000, 1)},
-        )
         return [payload]
+
+    @staticmethod
+    def _log_request(method: str, path: str, response: Response, correlation_id: str, started: float) -> None:
+        extra: dict[str, Any] = {
+            "event": "http.request",
+            "correlation_id": correlation_id,
+            "method": method,
+            "path": path,
+            "status": response.status,
+            "duration_ms": round((time.monotonic() - started) * 1000, 1),
+        }
+        if response.job_id is not None:
+            extra["job_id"] = response.job_id
+        logger.info("%s %s -> %s", method, path, response.status, extra=extra)
 
     # ---- routing ----------------------------------------------------------------------------------
     def _dispatch(self, method: str, path: str, environ: dict[str, Any], correlation_id: str) -> Response:
@@ -171,12 +181,13 @@ class JobServiceApp:
         headers = {"Location": f"/jobs/{outcome.job.id}"}
         if outcome.replayed:
             headers["Idempotent-Replayed"] = "true"
-            return Response(200, job_to_dto(outcome.job), headers)
-        return Response(201, job_to_dto(outcome.job), headers)
+            return Response(200, job_to_dto(outcome.job), headers, job_id=outcome.job.id)
+        return Response(201, job_to_dto(outcome.job), headers, job_id=outcome.job.id)
 
     # ---- GET /jobs/{job_id} -----------------------------------------------------------------------
     def get_job(self, environ: dict[str, Any], correlation_id: str, job_id: str) -> Response:
-        return Response(200, job_to_dto(self._dispatcher.get(job_id)), {})
+        job = self._dispatcher.get(job_id)
+        return Response(200, job_to_dto(job), {}, job_id=job.id)
 
     # ---- GET /health ------------------------------------------------------------------------------
     def health(self, environ: dict[str, Any], correlation_id: str) -> Response:

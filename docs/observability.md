@@ -32,3 +32,31 @@ Example (`get_weather`, the provider did not answer in time):
 
 **Never in the log:** params and results of a Job (a `transform_text` param is a user's document), request bodies,
 the OpenWeatherMap key. Tests: `tests/test_job_events.py`.
+
+## 2. Linking records: correlation id and job_id (item 7.2)
+
+* **One correlation id per HTTP request.** `X-Correlation-Id` from the client if it matches
+  `^[A-Za-z0-9._-]{1,64}$`, otherwise a new 12-character id; it is returned in the `X-Correlation-Id` header and in
+  the error body.
+* **It crosses the boundaries of processing.** The HTTP layer opens `correlation_scope(id)`, the Dispatcher opens
+  `job_scope(job_id)` while a Tool runs (`application/observability.py`). `ContextFilter` on the service's handler
+  copies both into every record written inside — by a Tool, the OpenWeatherMap adapter or the storage — so no
+  function needs the id as a parameter.
+* **Every request has an access line** `event = http.request` with `correlation_id`, `method`, `path`, `status`,
+  `duration_ms`, and `job_id` when the request created, replayed or read a Job.
+* **Execution of a Job** (synchronous inside `POST /jobs`, ADR-0002) is logged under the id of the request that
+  created it; the Job keeps that id (`correlation_id` in the Job itself).
+* **A later status request** (`GET /jobs/{id}`) has its own correlation id; its access line names the same `job_id`.
+  A replayed `POST` is logged under its own id with `created_by_correlation_id` of the creator.
+
+How to follow one Job: `grep '"job_id": "<id>"'` — or filter the JSON lines by `job_id`; how to follow one request:
+filter by `correlation_id`.
+
+```text
+POST /jobs           correlation_id=create-req-1  http.request  job_id=J   status=201
+                     correlation_id=create-req-1  job.created / job.started / job.finished  job_id=J
+                     correlation_id=create-req-1  (records of the Tool and its adapter)     job_id=J
+GET /jobs/J          correlation_id=status-req-2  http.request  job_id=J   status=200
+```
+
+Tests: `tests/test_log_correlation.py` (also eight concurrent requests: their ids never mix).
