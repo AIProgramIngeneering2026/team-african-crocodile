@@ -88,3 +88,9 @@ OpenWeatherMap is in neither check: without it only `weather_report` Jobs fail, 
 Docker Compose uses readiness as the healthcheck of the `app` service (compose.yaml). Proof:
 `tests/test_health_probes.py` — the real PostgreSQL behind a relay that is cut and restored, the same app object
 before and after; the manual check with a stopped server is in the report.
+
+## 5. Investigating a failure with the log (item 7.6)
+
+How these records are used is shown on a reproduced incident: [docs/incidents/2026-12-weather-timeout.md](incidents/2026-12-weather-timeout.md)
+— facts confirmed by the log, hypotheses, what the log cannot establish, and the data that would check it.
+Reproduction: `PYTHONPATH=src python -m pytest tests/integration/test_incident_weather_timeout.py -s -o addopts=""`.
