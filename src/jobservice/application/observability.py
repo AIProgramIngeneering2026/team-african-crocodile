@@ -5,17 +5,23 @@
   the scope — by the Dispatcher, a Tool, the OpenWeatherMap adapter or the storage — unless the record already
   names them. So the id crosses the boundaries of processing without being passed to every function.
 * The values live in `contextvars`: one request = one thread of the WSGI server, so requests never mix.
+* Secrets (the OpenWeatherMap key, the database password) are registered once with `register_secret`; the JSON
+  formatter replaces them in the final line, the exception text included (defence in depth: no code logs them).
 """
 
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 from contextlib import contextmanager
 from typing import Iterator
 
 _correlation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("correlation_id", default=None)
 _job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("job_id", default=None)
+_secrets: set[str] = set()
+MASK = "***"
+_MIN_SECRET_LENGTH = 6  # a 1-letter "secret" would mask half of every line
 
 
 @contextmanager
@@ -49,3 +55,24 @@ class ContextFilter(logging.Filter):
         if getattr(record, "job_id", None) is None and _job_id.get() is not None:
             record.job_id = _job_id.get()
         return True
+
+
+def register_secret(value: str | None) -> None:
+    """Never let `value` appear in the log. Empty and very short values are ignored."""
+    if value and len(value) >= _MIN_SECRET_LENGTH:
+        _secrets.add(value)
+
+
+def forget_secrets() -> None:
+    """For tests."""
+    _secrets.clear()
+
+
+def redact(text: str) -> str:
+    for secret in _secrets:
+        if secret in text:
+            text = text.replace(secret, MASK)
+        escaped = json.dumps(secret)[1:-1]  # the same value as it appears inside a JSON string
+        if escaped != secret and escaped in text:
+            text = text.replace(escaped, MASK)
+    return text

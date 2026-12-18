@@ -60,3 +60,15 @@ GET /jobs/J          correlation_id=status-req-2  http.request  job_id=J   statu
 ```
 
 Tests: `tests/test_log_correlation.py` (also eight concurrent requests: their ids never mix).
+
+## 3. What never goes into the log (item 7.2)
+
+| Never logged | How it is kept out |
+|---|---|
+| Params and results of a Job (`transform_text` gets a user's document) | Job events and access lines carry only ids, codes and timings; no code logs a body |
+| The OpenWeatherMap key | the adapter logs the endpoint **without** `appid` (ADR-0007); and, as a last line of defence, the key is registered at startup (`server.protect_secrets`, `SECRET_ENV_VARS`) and `JsonFormatter` replaces it with `***` anywhere in the final line — message, fields, traceback |
+| Request bodies, SQL text, file paths in answers | unchanged since Practice 4: they go to the log only as error details, never to the client |
+
+Test with an artificial secret and an artificial document: `tests/test_log_secrets.py` — real requests (a failing
+weather call, a transformed and a refused document) leave no trace of either; code that logs the secret by
+mistake writes `***`.
