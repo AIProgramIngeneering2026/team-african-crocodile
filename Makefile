@@ -1,4 +1,4 @@
-.PHONY: install test test-integration test-postgres coverage migrate run status
+.PHONY: install test test-integration test-postgres coverage migrate run status up down logs
 
 export PYTHONPATH := src
 JOBSERVICE_DB ?= var/jobservice.db
@@ -37,3 +37,13 @@ status:
 
 run: migrate
 	python -m jobservice serve
+
+# Practice 7, task 7.5: the service and PostgreSQL in Docker (README, «Запуск в Docker»).
+up:
+	docker compose up -d --build --wait
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f app

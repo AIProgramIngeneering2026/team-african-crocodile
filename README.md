@@ -49,8 +49,45 @@
 
 ## Запуск
 
-Нужен Python 3.10 или новее. Сервису **не нужны сторонние пакеты** (ADR-0006); для тестов — `pytest`, `PyYAML`,
-`jsonschema` (`requirements-dev.txt`).
+Нужен Python 3.10 или новее. Сервису нужен один сторонний пакет — драйвер PostgreSQL `psycopg` (`requirements.txt`,
+ADR-0008); для тестов — ещё `pytest`, `PyYAML`, `jsonschema` (`requirements-dev.txt`).
+
+### Запуск в Docker — одна команда (Practice 7)
+
+Нужны Docker и Docker Compose v2. Личные токены, ключи и файл `.env` **не нужны**: без `.env` берутся локальные
+значения по умолчанию из `compose.yaml`. Чтобы их поменять — `cp .env.example .env` и правка `.env` (он в `.gitignore`).
+
+```bash
+docker compose up -d --build --wait     # или: make up — собирает образ, поднимает PostgreSQL и сервис,
+                                        # применяет миграции и ждёт готовности (healthcheck = /health/ready)
+```
+
+Проверка готовности:
+
+```bash
+curl -s http://127.0.0.1:8000/health/ready   # {"status":"ok","checks":{"database":"ok"},...}  HTTP 200
+curl -s http://127.0.0.1:8000/health/live    # {"status":"ok",...}  HTTP 200 — процесс жив, БД не трогает
+docker compose ps                            # app: healthy, db: healthy
+```
+
+Тесты на поднятой БД (все случаи PostgreSQL; тесты создают и удаляют свою схему):
+
+```bash
+make test-postgres        # = JOBSERVICE_TEST_DATABASE_URL=postgresql://jobservice:jobservice@localhost:5432/jobservice pytest
+```
+
+Логи и остановка:
+
+```bash
+docker compose logs -f app     # JSON-логи сервиса (make logs)
+docker compose stop db         # проверка 7.3: ready -> 503, live -> 200; `docker compose start db` — ready снова 200
+docker compose down            # остановить и удалить контейнеры (make down); данные остаются в томе pgdata
+docker compose down -v         # то же и удалить том с данными
+```
+
+Ключ OpenWeatherMap для `weather_report` — только в своём `.env` (`OWM_API_KEY=...`); без него работают все остальные
+операции, а Job погоды завершается ошибкой `SERVICE_CONFIGURATION_ERROR`. Перенос старых Job из SQLite:
+`docs/storage-transfer.md`.
 
 ### Тесты — одна команда
 

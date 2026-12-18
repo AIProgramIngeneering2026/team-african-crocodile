@@ -47,3 +47,25 @@ def test_create_and_read_over_a_real_socket(server):
 def test_server_header_does_not_reveal_the_python_version(server):
     _, headers, _ = call(server, "GET", "/health")
     assert headers["Server"] == "jobservice"
+
+
+def test_sigterm_stops_the_service_cleanly(tmp_path):
+    """`docker compose stop` sends SIGTERM to PID 1: the service logs "stopping" and exits with 0 (task 7.5)."""
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    from jobservice.infrastructure.migrator import migrate
+
+    migrate(tmp_path / "s.db")
+    env = {**os.environ, "PYTHONPATH": "src", "JOBSERVICE_DB": str(tmp_path / "s.db"), "JOBSERVICE_PORT": "0"}
+    env.pop("JOBSERVICE_DATABASE_URL", None)
+    proc = subprocess.Popen([sys.executable, "-m", "jobservice", "serve"], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        assert '"listening"' in proc.stderr.readline()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 0
+        assert '"stopping"' in proc.stderr.read()
+    finally:
+        proc.kill()
