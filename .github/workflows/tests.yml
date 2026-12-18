@@ -20,8 +20,21 @@ jobs:
     name: tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Practice 7 (ADR-0008): a real PostgreSQL for the PostgreSQL cases of the storage tests.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: jobservice
+          POSTGRES_PASSWORD: jobservice   # a throw-away CI database, not a secret
+          POSTGRES_DB: jobservice_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jobservice -d jobservice_test"
+          --health-interval 2s --health-timeout 3s --health-retries 20
     env:
       PYTHONPATH: src
+      JOBSERVICE_TEST_DATABASE_URL: postgresql://jobservice:jobservice@localhost:5432/jobservice_test
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +42,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt

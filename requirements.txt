@@ -1,0 +1,2 @@
+# Runtime dependencies of the service (ADR-0008). The Docker image installs exactly these.
+psycopg[binary]>=3.2,<4

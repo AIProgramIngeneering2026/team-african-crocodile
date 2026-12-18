@@ -83,7 +83,8 @@ def _applied(conn: sqlite3.Connection) -> dict[int, tuple[str, str]]:
     return {version: (name, checksum) for version, name, checksum in rows}
 
 
-def _check_history(applied: dict[int, tuple[str, str]], known: list[Migration]) -> None:
+def check_history(applied: dict[int, tuple[str, str]], known: list[Migration]) -> None:
+    """Refuse an applied migration this code does not know, or one whose file was edited (also PostgreSQL)."""
     by_version = {m.version: m for m in known}
     for version, (name, checksum) in applied.items():
         migration = by_version.get(version)
@@ -107,7 +108,7 @@ def pending(db_path: str | Path, directory: Path = MIGRATIONS_DIR) -> list[Migra
         applied = _applied(conn)
     finally:
         conn.close()
-    _check_history(applied, known)
+    check_history(applied, known)
     return [m for m in known if m.version not in applied]
 
 
@@ -129,7 +130,7 @@ def migrate(db_path: str | Path, directory: Path = MIGRATIONS_DIR) -> list[int]:
         conn.execute("PRAGMA journal_mode = WAL")  # readers do not wait for the writer; stored in the file
         applied_now: list[int] = []
         applied = _applied(conn)
-        _check_history(applied, known)
+        check_history(applied, known)
         for migration in known:
             if migration.version in applied:
                 continue

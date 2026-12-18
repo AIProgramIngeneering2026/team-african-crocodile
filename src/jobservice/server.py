@@ -1,6 +1,7 @@
 """Running the service: a threaded WSGI server from the standard library + JSON logs.
 
 Configuration comes from environment variables (README "Запуск сервиса"):
+    JOBSERVICE_DATABASE_URL  postgresql://user:password@host:5432/db  (Practice 7; wins over JOBSERVICE_DB)
     JOBSERVICE_DB         path to the SQLite file          (default: var/jobservice.db)
     JOBSERVICE_HOST       interface to listen on            (default: 127.0.0.1)
     JOBSERVICE_PORT       port                              (default: 8000)
@@ -13,7 +14,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from socketserver import ThreadingMixIn
 from typing import Any
@@ -30,10 +31,17 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
+    database_url: str | None = field(default=None, repr=False)  # repr=False: the URL holds the password
+
+    @property
+    def target(self) -> str:
+        """The database the service uses: the PostgreSQL URL if set, else the SQLite file (ADR-0008)."""
+        return self.database_url or self.db_path
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
+            database_url=os.environ.get("JOBSERVICE_DATABASE_URL") or None,
             db_path=os.environ.get("JOBSERVICE_DB", cls.db_path),
             host=os.environ.get("JOBSERVICE_HOST", cls.host),
             port=int(os.environ.get("JOBSERVICE_PORT", cls.port)),

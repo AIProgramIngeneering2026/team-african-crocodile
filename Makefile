@@ -1,4 +1,4 @@
-.PHONY: install test test-integration coverage migrate run status
+.PHONY: install test test-integration test-postgres coverage migrate run status
 
 export PYTHONPATH := src
 JOBSERVICE_DB ?= var/jobservice.db
@@ -14,6 +14,12 @@ test:
 # No internet and no API key are needed; CI runs the same command.
 test-integration:
 	python -m pytest tests/integration -ra
+
+# Practice 7: the whole suite, PostgreSQL cases included, against a database the tests may fill and empty
+# (e.g. the Compose database: `docker compose up -d db`). Override TEST_DATABASE_URL if yours differs.
+TEST_DATABASE_URL ?= postgresql://jobservice:jobservice@localhost:5432/jobservice
+test-postgres:
+	JOBSERVICE_TEST_DATABASE_URL=$(TEST_DATABASE_URL) python -m pytest -ra
 
 # Line + branch coverage; fails below the thresholds of docs/testing.md (the same commands run in CI).
 CRITICAL := src/jobservice/domain/job.py,src/jobservice/application/dispatcher.py
