@@ -67,6 +67,7 @@ Tests: `tests/test_log_correlation.py` (also eight concurrent requests: their id
 |---|---|
 | Params and results of a Job (`transform_text` gets a user's document) | Job events and access lines carry only ids, codes and timings; no code logs a body |
 | The OpenWeatherMap key | the adapter logs the endpoint **without** `appid` (ADR-0007); and, as a last line of defence, the key is registered at startup (`server.protect_secrets`, `SECRET_ENV_VARS`) and `JsonFormatter` replaces it with `***` anywhere in the final line — message, fields, traceback |
+| The database password | the URL is logged only through `storage.describe` (`postgresql://user:***@host/db`); driver messages do not contain it. It is **not** registered for masking: a local password is often a plain word that would then be masked everywhere |
 | Request bodies, SQL text, file paths in answers | unchanged since Practice 4: they go to the log only as error details, never to the client |
 
 Test with an artificial secret and an artificial document: `tests/test_log_secrets.py` — real requests (a failing

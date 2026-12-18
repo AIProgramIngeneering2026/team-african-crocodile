@@ -57,3 +57,14 @@ def current_version(target: str | Path) -> int:
 
 def assert_current(target: str | Path) -> None:
     _backend(target).assert_current(target)
+
+
+def open_repository(target: str | Path):  # noqa: ANN201 — JobRepository + StorageProbe
+    """The repository of the service for this target (the schema must be current: see `assert_current`)."""
+    if is_postgres(target):
+        from jobservice.infrastructure.postgres_job_repository import PostgresJobRepository
+
+        return PostgresJobRepository(str(target))
+    from jobservice.infrastructure.sqlite_job_repository import SqliteJobRepository
+
+    return SqliteJobRepository(target)

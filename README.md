@@ -105,7 +105,8 @@ python -m jobservice status              # версия схемы и непри
 python -m jobservice serve               # http://127.0.0.1:8000; без миграций не стартует
 ```
 
-Настройки — переменные окружения: `JOBSERVICE_DB` (файл SQLite, по умолчанию `var/jobservice.db`),
+Настройки — переменные окружения: `JOBSERVICE_DATABASE_URL` (PostgreSQL, `postgresql://user:password@host:5432/db`;
+если задана — сервис работает с PostgreSQL, ADR-0008), иначе `JOBSERVICE_DB` (файл SQLite, по умолчанию `var/jobservice.db`),
 `JOBSERVICE_HOST` (`127.0.0.1`), `JOBSERVICE_PORT` (`8000`), `JOBSERVICE_LOG_LEVEL` (`INFO`).
 Для `get_weather`: `OWM_API_KEY` (ключ OpenWeatherMap) и `OWM_BASE_URL` (по умолчанию
 `https://api.openweathermap.org/data/2.5`; тесты подставляют адрес fake). Без ключа сервис стартует, но Job

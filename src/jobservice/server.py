@@ -71,6 +71,9 @@ SECRET_ENV_VARS = ("OWM_API_KEY",)
 
 
 def protect_secrets(environ: Any = None) -> None:
+    """Register the keys listed above. The database password is NOT masked this way: a local password is often a
+    plain word ("jobservice") that would be masked everywhere; it never reaches the log because the URL is only
+    ever logged through `storage.describe`, which drops it, and driver messages do not contain it."""
     env = os.environ if environ is None else environ
     for name in SECRET_ENV_VARS:
         register_secret(env.get(name))
@@ -126,13 +129,14 @@ def make_http_server(app: Any, host: str, port: int) -> WSGIServer:
 
 def serve(settings: Settings) -> None:
     from jobservice.bootstrap import build_app  # imported here: `migrate` must work without building the app
+    from jobservice.infrastructure.storage import describe
 
     protect_secrets()
     configure_logging(settings.log_level)
     log = logging.getLogger("jobservice.server")
-    app = build_app(settings.db_path)  # checks migrations, runs restart recovery before the socket opens
+    app = build_app(settings.target)  # checks migrations, runs restart recovery before the socket opens
     server = make_http_server(app, settings.host, settings.port)
-    log.info("listening", extra={"host": settings.host, "port": server.server_port, "db": settings.db_path})
+    log.info("listening", extra={"host": settings.host, "port": server.server_port, "db": describe(settings.target)})
     try:
         server.serve_forever()
     except KeyboardInterrupt:
