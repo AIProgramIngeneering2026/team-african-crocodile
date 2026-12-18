@@ -11,6 +11,12 @@ Order of steps for `submit` (same order as POST /jobs in openapi.yaml):
   7. Job started (running), Tool.execute, Job finished (done / error) — a crash of the Tool also ends in error.
 
 Steps 1–5 create nothing. The Dispatcher never names a concrete Tool: it gets one from the Registry.
+
+Job events (Practice 7, item 7.1; docs/observability.md): every step of a Job's life is ONE structured log record
+with a fixed set of fields — `event` (job.created / job.started / job.finished / job.replayed / job.interrupted),
+`job_id`, `operation`, `tool_version`, `correlation_id` (of the request that created the Job), `status`, and for
+job.finished also `outcome` (done | error), `error_code` and `duration_ms`. Time and level come from the record.
+Params and results are never logged: they may hold a user's document.
 """
 
 from __future__ import annotations
@@ -166,6 +172,7 @@ class Dispatcher:
             if winner is None:  # cannot happen with a correct repository
                 raise
             return self._replay(winner, body_hash)
+        job_event(logging.INFO, "job.created", job)
 
         self._run(job, tool)
         return SubmitOutcome(job=job, replayed=False)
@@ -187,10 +194,8 @@ class Dispatcher:
             job.interrupt(self._clock())
             self._jobs.save(job)
             recovered.append(job.id)
-            logger.warning(
-                "job interrupted by restart",
-                extra={"job_id": job.id, "correlation_id": job.correlation_id},
-            )
+            job_event(logging.WARNING, "job.interrupted", job, outcome="error",
+                      error_code=job.error.code if job.error else None)
         return recovered
 
     # ---- internals ----------------------------------------------------------------------------------
@@ -198,11 +203,13 @@ class Dispatcher:
     def _replay(existing: Job, body_hash: str) -> SubmitOutcome:
         if existing.request_hash != body_hash:
             raise IdempotencyKeyReused(existing.id)
+        job_event(logging.INFO, "job.replayed", existing)  # the Tool is not run again (ADR-0003)
         return SubmitOutcome(job=existing, replayed=True)
 
     def _run(self, job: Job, tool: Tool) -> None:
         job.start(self._clock())
         self._jobs.save(job)  # `running` is visible to replays and to startup recovery
+        job_event(logging.INFO, "job.started", job)
 
         ctx = ToolContext(correlation_id=job.correlation_id, deadline_s=DEFAULT_DEADLINE_S)
         try:
@@ -218,10 +225,16 @@ class Dispatcher:
         # BaseException (process stop, KeyboardInterrupt) is deliberately not caught: the Job stays
         # `running` in storage and recover_interrupted() moves it to `error` on the next start.
         self._jobs.save(job)
-        logger.info(
-            "job finished",
-            extra={"job_id": job.id, "correlation_id": job.correlation_id, "status": job.status.value},
-        )
+        error_code = job.error.code if job.error else None
+        if error_code is None:
+            level = logging.INFO  # done
+        elif error_code == codes.TOOL_INTERNAL_ERROR:
+            level = logging.ERROR  # a bug: nobody planned this failure
+        else:
+            level = logging.WARNING  # a foreseen refusal (provider down, implausible data ...): the Tool decided it
+        duration = job.finished_at - job.started_at if job.finished_at and job.started_at else None
+        job_event(level, "job.finished", job, outcome=job.status.value, error_code=error_code,
+                  duration_ms=round(duration.total_seconds() * 1000, 1) if duration is not None else None)
 
     def _finish(self, job: Job, tool: Tool, outcome: Any) -> None:
         now = self._clock()
@@ -249,3 +262,18 @@ class Dispatcher:
         details = outcome.error.details if outcome.error is not None else None
         return details is None or survives_json(dict(details))
 
+
+
+def job_event(level: int, event: str, job: Job, **fields: Any) -> None:
+    """One structured record about a Job (item 7.1). Only identifiers and outcomes — never params or results."""
+    extra = {
+        "event": event,
+        "job_id": job.id,
+        "operation": job.operation,
+        "tool_version": job.tool_version,
+        "correlation_id": job.correlation_id,
+        "status": job.status.value,
+        **fields,
+    }
+    suffix = f" {fields['error_code']}" if fields.get("error_code") else ""
+    logger.log(level, "%s %s (%s)%s", event, job.id, job.operation, suffix, extra=extra)
