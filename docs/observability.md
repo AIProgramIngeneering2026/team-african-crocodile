@@ -94,3 +94,21 @@ before and after; the manual check with a stopped server is in the report.
 How these records are used is shown on a reproduced incident: [docs/incidents/2026-12-weather-timeout.md](incidents/2026-12-weather-timeout.md)
 — facts confirmed by the log, hypotheses, what the log cannot establish, and the data that would check it.
 Reproduction: `PYTHONPATH=src python -m pytest tests/integration/test_incident_weather_timeout.py -s -o addopts=""`.
+
+## 6. Operator advice (item 8.6)
+
+The advice of Practice 8 (docs/advice-contract.md) writes one record per step, logger `jobservice.advice`:
+
+| `event` | Level | Fields besides `correlation_id`, `job_id`, `proposal_id` |
+|---|---|---|
+| `proposal.created` | INFO | `action`, `confidence`, `agent`, `job_status` |
+| `proposal.replayed` | INFO | `created_by_correlation_id` — a repeated or concurrent request got the stored proposal |
+| `proposal.refused` | WARNING | `reason` (`evidence_not_in_context`, `forbidden_field`, …, `timeout`, `agent_failed`), `field`, `agent`; `proposal_id` is null: nothing was stored |
+| `decision.recorded` | INFO | `choice`, `operator`, `action` |
+| `decision.replayed` | INFO | `choice`, `decided_by_correlation_id` |
+| `decision.conflict` | WARNING | `choice` (stored), `attempted_choice`, `operator` |
+
+`correlation_id` is always that of the CURRENT request, so the analysis and the decision show two ids with the same
+`job_id` and `proposal_id`; the `http.request` record of both also carries `proposal_id`. Never logged: the context
+sent to the agent, the agent's reason text, the values it quoted, the operator's comment, Job parameters.
+Proof: `tests/test_advice_log.py` (also with an artificial `OWM_API_KEY` that slipped into a city name).

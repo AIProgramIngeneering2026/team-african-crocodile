@@ -86,6 +86,7 @@ class Response:
     body: Any
     headers: Mapping[str, str]
     job_id: str | None = None  # the Job this request created, replayed or read: goes to the access log (7.2)
+    proposal_id: str | None = None  # the proposal this request created, read or decided (8.6)
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,8 @@ class JobServiceApp:
         }
         if response.job_id is not None:
             extra["job_id"] = response.job_id
+        if response.proposal_id is not None:
+            extra["proposal_id"] = response.proposal_id
         logger.info("%s %s -> %s", method, path, response.status, extra=extra)
 
     # ---- routing ----------------------------------------------------------------------------------
@@ -215,12 +218,14 @@ class JobServiceApp:
         result = self._advice().request(job_id, correlation_id=correlation_id)
         if result.replayed:
             return Response(200, analysis_to_dto(result), {"Idempotent-Replayed": "true"},
-                            job_id=result.proposal.job_id)
-        return Response(201, analysis_to_dto(result), {}, job_id=result.proposal.job_id)
+                            job_id=result.proposal.job_id, proposal_id=result.proposal.id)
+        return Response(201, analysis_to_dto(result), {}, job_id=result.proposal.job_id,
+                        proposal_id=result.proposal.id)
 
     def get_analysis(self, environ: dict[str, Any], correlation_id: str, job_id: str) -> Response:
         result = self._advice().read(job_id)
-        return Response(200, analysis_to_dto(result), {}, job_id=result.proposal.job_id)
+        return Response(200, analysis_to_dto(result), {}, job_id=result.proposal.job_id,
+                        proposal_id=result.proposal.id)
 
     def decide(self, environ: dict[str, Any], correlation_id: str, proposal_id: str) -> Response:
         service = self._advice()
@@ -229,7 +234,7 @@ class JobServiceApp:
         result = service.decide(proposal_id, body, correlation_id=correlation_id)
         headers = {"Idempotent-Replayed": "true"} if result.replayed else {}
         return Response(200 if result.replayed else 201, analysis_to_dto(result), headers,
-                        job_id=result.proposal.job_id)
+                        job_id=result.proposal.job_id, proposal_id=result.proposal.id)
 
     # ---- GET /health/live, /health/ready, /health (docs/observability.md, section 4) ----------------
     def health_live(self, environ: dict[str, Any], correlation_id: str) -> Response:
