@@ -13,10 +13,16 @@ decide(proposal_id, body)  checked body; first decision stored with SERVER time 
 
 Steps 1–4 come before any call to the agent. Nothing here writes a Job, runs a Tool of an operation or calls
 OpenWeatherMap: accepting records consent only (docs/advice-plan.md, section 2).
+
+Log (item 8.6, docs/observability.md §6): one record per step — `proposal.created`, `proposal.replayed`,
+`proposal.refused` (with the reason), `decision.recorded`, `decision.replayed`, `decision.conflict` — with
+`job_id`, `proposal_id` and the `correlation_id` of the CURRENT request. Only ids, actions, choices and reasons
+codes: never the context, the agent's reason text or the operator's comment.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from dataclasses import dataclass
@@ -27,8 +33,11 @@ from jobservice import codes
 from jobservice.application.advice import (
     DEFAULT_TIMEOUT_S,
     SUPPORTED_OPERATIONS,
+    AgentTimeout,
+    AgentUnavailable,
     AnalysisNotSupported,
     JobNotFinished,
+    SuggestionRejected,
     ask_agent,
     build_context,
     check_suggestion,
@@ -45,6 +54,8 @@ from jobservice.application.proposals import (
 )
 from jobservice.application.tool import FieldError, ParamsInvalid, Tool
 from jobservice.domain.job import Job
+
+logger = logging.getLogger("jobservice.advice")
 
 MAX_COMMENT = 1000
 _OPERATOR = re.compile(r"[A-Za-z0-9._@-]{1,64}")
@@ -101,11 +112,22 @@ class AnalysisService:
         job = self._finished_job(job_id)
         existing = self._proposals.proposal_for_job(job.id)
         if existing is not None:
+            _event(logging.INFO, "proposal.replayed", job.id, existing.id,
+                   created_by_correlation_id=existing.correlation_id)
             return Analysis(existing, self._proposals.decision_for(existing.id), replayed=True)
 
         context = build_context(job)
-        answer = ask_agent(self._agent, context, timeout_s=self.timeout_s, correlation_id=correlation_id)
-        suggestion = check_suggestion(answer, context, job.status.value)
+        try:
+            answer = ask_agent(self._agent, context, timeout_s=self.timeout_s, correlation_id=correlation_id)
+            suggestion = check_suggestion(answer, context, job.status.value)
+        except SuggestionRejected as refused:
+            _event(logging.WARNING, "proposal.refused", job.id, None, agent=self._agent.version,
+                   reason=refused.reason, field=refused.field)
+            raise
+        except (AgentTimeout, AgentUnavailable) as failed:
+            reason = "timeout" if isinstance(failed, AgentTimeout) else "agent_failed"
+            _event(logging.WARNING, "proposal.refused", job.id, None, agent=self._agent.version, reason=reason)
+            raise
 
         proposal = Proposal(
             id=self._new_id(), job_id=job.id, action=suggestion.action, reason=suggestion.reason,
@@ -115,7 +137,11 @@ class AnalysisService:
         try:
             self._proposals.add_proposal(proposal)
         except ProposalExists as lost:  # a concurrent request for the same Job stored first: both see one proposal
+            _event(logging.INFO, "proposal.replayed", job.id, lost.existing.id,
+                   created_by_correlation_id=lost.existing.correlation_id)
             return Analysis(lost.existing, self._proposals.decision_for(lost.existing.id), replayed=True)
+        _event(logging.INFO, "proposal.created", job.id, proposal.id, action=proposal.action,
+               confidence=proposal.confidence, agent=proposal.agent_version, job_status=job.status.value)
         return Analysis(proposal, None)
 
     def _finished_job(self, job_id: Any) -> Job:
@@ -151,12 +177,25 @@ class AnalysisService:
                                 decided_at=self._clock(), correlation_id=correlation_id)
             try:
                 self._proposals.add_decision(decision)
+                _event(logging.INFO, "decision.recorded", proposal.job_id, proposal.id, choice=choice,
+                       operator=operator, action=proposal.action)
                 return Analysis(proposal, decision)
             except DecisionExists as lost:  # another operator decided between our read and our write
                 stored = lost.existing
         if (stored.choice, stored.comment) == (choice, comment):  # a repeat (e.g. the answer was lost)
+            _event(logging.INFO, "decision.replayed", proposal.job_id, proposal.id, choice=stored.choice,
+                   decided_by_correlation_id=stored.correlation_id)
             return Analysis(proposal, stored, replayed=True)
+        _event(logging.WARNING, "decision.conflict", proposal.job_id, proposal.id, choice=stored.choice,
+               attempted_choice=choice, operator=operator)
         raise DecisionConflict(stored)
+
+
+def _event(level: int, event: str, job_id: str, proposal_id: str | None, **fields: Any) -> None:
+    """One structured record (item 8.6). correlation_id = the current request (added by the log filter)."""
+    extra = {"event": event, "job_id": job_id, "proposal_id": proposal_id, **fields}
+    reason = f" {fields['reason']}" if fields.get("reason") else ""
+    logger.log(level, "%s job %s%s", event, job_id, reason, extra=extra)
 
 
 def check_decision(body: Any) -> tuple[str, str, str]:

@@ -1,4 +1,4 @@
-.PHONY: install test test-integration test-postgres coverage migrate run status up down logs
+.PHONY: install test test-integration test-postgres coverage migrate run status up down logs demo-advice
 
 export PYTHONPATH := src
 JOBSERVICE_DB ?= var/jobservice.db
@@ -47,3 +47,7 @@ down:
 
 logs:
 	docker compose logs -f app
+
+# Practice 8: the advice with the mock agent against a running service (README, «Совет оператору»).
+demo-advice:
+	scripts/demo_advice.sh

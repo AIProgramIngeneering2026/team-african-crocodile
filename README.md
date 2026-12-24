@@ -85,9 +85,53 @@ docker compose down            # остановить и удалить конт
 docker compose down -v         # то же и удалить том с данными
 ```
 
-Ключ OpenWeatherMap для `weather_report` — только в своём `.env` (`OWM_API_KEY=...`); без него работают все остальные
+Ключ OpenWeatherMap для `get_weather` — только в своём `.env` (`OWM_API_KEY=...`); без него работают все остальные
 операции, а Job погоды завершается ошибкой `SERVICE_CONFIGURATION_ERROR`. Перенос старых Job из SQLite:
 `docs/storage-transfer.md`.
+
+**Пароль БД и том `pgdata`.** PostgreSQL задаёт пароль только при первом создании тома. Если стек уже запускался, а
+потом в `.env` поменяли `POSTGRES_USER`, `POSTGRES_PASSWORD` или `POSTGRES_DB`, приложение не подключится
+(`password authentication failed`). Тогда: `docker compose down -v` (удалит тестовые данные) и снова
+`docker compose up -d --build --wait`.
+
+### Совет оператору — демонстрация с mock-агентом (Practice 8)
+
+Дежурный просит у сервиса совет по завершённому Job погоды, видит, на каких фактах Job он основан, и принимает или
+отклоняет его с комментарием. Агент — `MockAdvisorTool` с заготовленными ответами: LLM, платные API и личные ключи
+не нужны. Контракт и границы агента: [`docs/advice-contract.md`](docs/advice-contract.md),
+[`docs/advice-plan.md`](docs/advice-plan.md).
+
+Из чистого клона:
+
+```bash
+git clone https://github.com/AIProgramIngeneering2026/team-african-crocodile.git && cd team-african-crocodile
+docker compose up -d --build --wait      # сервис + PostgreSQL; миграция 0003 применяется при старте
+scripts/demo_advice.sh                   # или: make demo-advice
+docker compose down -v
+```
+
+Без Docker: `make install && make migrate && make run`, во втором терминале `scripts/demo_advice.sh`.
+Скрипт проверяет каждый шаг и завершается с ошибкой, если сервис ведёт себя не так, как описано. Шаги:
+
+```bash
+# 1. Job погоды (без OWM_API_KEY он завершится SERVICE_CONFIGURATION_ERROR — это и есть "завершённая ошибка")
+curl -s -X POST http://127.0.0.1:8000/jobs -H 'Content-Type: application/json' -H 'Idempotency-Key: advice-demo-1' \
+  -d '{"operation":"get_weather","params":{"city":"Yekaterinburg","country":"RU"}}'
+# 2. совета ещё нет: 404 PROPOSAL_NOT_FOUND (чтение Job анализ не запускает)
+curl -s http://127.0.0.1:8000/jobs/<job_id>/analysis
+# 3. запрос анализа: 201, proposal.status = pending, action = check_configuration, evidence из Job
+curl -s -X POST http://127.0.0.1:8000/jobs/<job_id>/analysis
+# 4. решение оператора: 201, decision с серверным временем; повтор того же — 200, другое решение — 409
+curl -s -X POST http://127.0.0.1:8000/proposals/<proposal_id>/decision -H 'Content-Type: application/json' \
+  -d '{"choice":"accept","comment":"Проверю настройки поставщика.","operator":"OP-17"}'
+# 5. следующая смена видит совет и решение; сам Job не изменился
+curl -s http://127.0.0.1:8000/jobs/<job_id>/analysis
+curl -s http://127.0.0.1:8000/jobs/<job_id>
+```
+
+Журнал: `docker compose logs app | grep -E 'proposal\.|decision\.'` — у запроса анализа и решения разные
+`correlation_id`, общие `job_id` и `proposal_id` (docs/observability.md §6). Тесты практики 8 входят в `make test`
+и `make test-integration`; в CI они идут на PostgreSQL, а проверка `docker` запускает этот скрипт на стеке Compose.
 
 ### Тесты — одна команда
 
@@ -189,7 +233,7 @@ curl -i http://127.0.0.1:8000/health/ready  # 200 {"status":"ok","checks":{"data
 | `src/jobservice/application/dispatcher.py` | Dispatcher: ведёт Job по состояниям, идемпотентность, восстановление после перезапуска |
 | `src/jobservice/application/ports.py` | Интерфейс хранения `JobRepository`, `StorageUnavailable`, `JobStateConflict`, `HistoryRecord` |
 | `src/jobservice/infrastructure/sqlite_job_repository.py` | Хранение в SQLite: Job + история в одной транзакции |
-| `src/jobservice/infrastructure/migrations/*.sql` | Миграции схемы: `0001_create_jobs`, `0002_create_job_history` |
+| `src/jobservice/infrastructure/migrations/*.sql` | Миграции схемы: `0001_create_jobs`, `0002_create_job_history`, `0003_create_proposals` |
 | `src/jobservice/infrastructure/migrator.py` | Применение миграций, таблица версий `schema_migrations` |
 | `src/jobservice/infrastructure/memory_job_repository.py` | Хранение в памяти — только для модульных тестов |
 | `src/jobservice/api/app.py` | HTTP API (WSGI): маршруты, проверки HTTP, таблица «код ошибки → статус» |
@@ -198,6 +242,9 @@ curl -i http://127.0.0.1:8000/health/ready  # 200 {"status":"ok","checks":{"data
 | `src/jobservice/infrastructure/migrations_postgres/*.sql`, `postgres_*.py`, `storage.py` | PostgreSQL: миграции, репозиторий, выбор хранилища (ADR-0008) |
 | `src/jobservice/infrastructure/transfer.py`, `docs/storage-transfer.md` | Перенос Job из SQLite в PostgreSQL |
 | `src/jobservice/tools/` | Tool `convert_unit`, `get_weather` (`weather.py`) и `transform_text` |
+| `src/jobservice/application/advice.py`, `analysis.py`, `proposals.py` | Совет оператору: контекст по списку полей, проверка ответа агента, сценарий, хранение (практика 8) |
+| `src/jobservice/tools/mock_advisor.py` | Mock-агент `MockAdvisorTool` — заготовленные ответы через контракт Tool |
+| `scripts/demo_advice.sh` | Демонстрация совета и решения через HTTP |
 | `src/jobservice/application/weather.py` | Порт `WeatherProvider`: что Tool погоды получает от поставщика (`WeatherData`, `WeatherError`) |
 | `src/jobservice/infrastructure/openweathermap.py` | `OpenWeatherMapAdapter`: единственное место, которое знает OpenWeatherMap |
 | `src/jobservice/bootstrap.py` | Точка сборки: Tool, репозиторий, Dispatcher, приложение |
