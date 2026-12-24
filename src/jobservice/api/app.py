@@ -23,7 +23,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from jobservice import codes
-from jobservice.api.dto import error_body, job_to_dto
+from jobservice.api.dto import analysis_to_dto, error_body, job_to_dto
+from jobservice.application.analysis import AnalysisService
 from jobservice.application.dispatcher import Dispatcher, check_idempotency_key
 from jobservice.application.errors import ApplicationError, MalformedRequest
 from jobservice.application.observability import correlation_scope
@@ -45,6 +46,13 @@ STATUS_BY_CODE: Mapping[str, int] = {
     codes.METHOD_NOT_ALLOWED: 405,
     codes.IDEMPOTENCY_KEY_REUSED: 409,
     codes.INVALID_JOB_TRANSITION: 409,
+    codes.JOB_NOT_FINISHED: 409,
+    codes.DECISION_CONFLICT: 409,
+    codes.PROPOSAL_NOT_FOUND: 404,
+    codes.ANALYSIS_NOT_SUPPORTED: 422,
+    codes.AGENT_UNAVAILABLE: 502,
+    codes.AGENT_RESPONSE_INVALID: 502,
+    codes.AGENT_TIMEOUT: 504,
     codes.PAYLOAD_TOO_LARGE: 413,
     codes.UNSUPPORTED_MEDIA_TYPE: 415,
     codes.UNKNOWN_OPERATION: 422,
@@ -56,7 +64,7 @@ STATUS_BY_CODE: Mapping[str, int] = {
 _REASONS = {
     200: "OK", 201: "Created", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
     409: "Conflict", 413: "Payload Too Large", 415: "Unsupported Media Type", 422: "Unprocessable Entity",
-    500: "Internal Server Error", 503: "Service Unavailable",
+    500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
 }
 
 
@@ -96,6 +104,9 @@ def _route(method: str, template: str, handler_name: str) -> Route:
 ROUTES: tuple[Route, ...] = (
     _route("POST", "/jobs", "create_job"),
     _route("GET", "/jobs/{job_id}", "get_job"),
+    _route("POST", "/jobs/{job_id}/analysis", "request_analysis"),
+    _route("GET", "/jobs/{job_id}/analysis", "get_analysis"),
+    _route("POST", "/proposals/{proposal_id}/decision", "decide"),
     _route("GET", "/health", "health"),
     _route("GET", "/health/live", "health_live"),
     _route("GET", "/health/ready", "health_ready"),
@@ -105,10 +116,12 @@ ROUTES: tuple[Route, ...] = (
 class JobServiceApp:
     """WSGI application. Create it with the composition root (`bootstrap.build_app`)."""
 
-    def __init__(self, dispatcher: Dispatcher, storage: StorageProbe, *, version: str) -> None:
+    def __init__(self, dispatcher: Dispatcher, storage: StorageProbe, *, version: str,
+                 analysis: AnalysisService | None = None) -> None:
         self._dispatcher = dispatcher
         self._storage = storage
         self._version = version
+        self._analysis = analysis  # Practice 8; an app built without it answers its routes with 404
 
     # ---- WSGI entry point -------------------------------------------------------------------------
     def __call__(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
@@ -191,6 +204,33 @@ class JobServiceApp:
         job = self._dispatcher.get(job_id)
         return Response(200, job_to_dto(job), {}, job_id=job.id)
 
+    # ---- operator advice (Practice 8, docs/advice-contract.md) -------------------------------------------
+    def _advice(self) -> AnalysisService:
+        if self._analysis is None:
+            raise HttpError(codes.ROUTE_NOT_FOUND, "No such endpoint. See docs/api/openapi.yaml.")
+        return self._analysis
+
+    def request_analysis(self, environ: dict[str, Any], correlation_id: str, job_id: str) -> Response:
+        """No body. Reading a Job (GET /jobs/{id}) never gets here: only this request asks the agent."""
+        result = self._advice().request(job_id, correlation_id=correlation_id)
+        if result.replayed:
+            return Response(200, analysis_to_dto(result), {"Idempotent-Replayed": "true"},
+                            job_id=result.proposal.job_id)
+        return Response(201, analysis_to_dto(result), {}, job_id=result.proposal.job_id)
+
+    def get_analysis(self, environ: dict[str, Any], correlation_id: str, job_id: str) -> Response:
+        result = self._advice().read(job_id)
+        return Response(200, analysis_to_dto(result), {}, job_id=result.proposal.job_id)
+
+    def decide(self, environ: dict[str, Any], correlation_id: str, proposal_id: str) -> Response:
+        service = self._advice()
+        self._require_json(environ)
+        body = self._parse_object(self._read_body(environ), "a JSON object {choice, comment, operator}")
+        result = service.decide(proposal_id, body, correlation_id=correlation_id)
+        headers = {"Idempotent-Replayed": "true"} if result.replayed else {}
+        return Response(200 if result.replayed else 201, analysis_to_dto(result), headers,
+                        job_id=result.proposal.job_id)
+
     # ---- GET /health/live, /health/ready, /health (docs/observability.md, section 4) ----------------
     def health_live(self, environ: dict[str, Any], correlation_id: str) -> Response:
         """Liveness: the process answers HTTP. Touches neither the database nor OpenWeatherMap: an outage of
@@ -236,6 +276,16 @@ class JobServiceApp:
 
     @staticmethod
     def _parse_envelope(raw: bytes) -> tuple[Any, Any]:
+        body = JobServiceApp._parse_object(raw, "a JSON object {operation, params}")
+        unknown = sorted(set(body) - _ENVELOPE_FIELDS)
+        if unknown:
+            raise MalformedRequest("Request body has fields other than operation and params.",
+                                   {"unknown_fields": unknown[:20]})
+        return body.get("operation"), body.get("params")
+
+    @staticmethod
+    def _parse_object(raw: bytes, expected: str = "a JSON object") -> dict[str, Any]:
+        """The body as a JSON object, with the same strict rules for every endpoint that takes one."""
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -251,12 +301,8 @@ class JobServiceApp:
         except ValueError as exc:  # keep LAST: _BadJson is also a ValueError. E.g. an integer > 4300 digits
             raise MalformedRequest("Request body contains a value that cannot be read (number too long?).") from exc
         if not isinstance(body, dict):
-            raise MalformedRequest("Request body must be a JSON object {operation, params}.")
-        unknown = sorted(set(body) - _ENVELOPE_FIELDS)
-        if unknown:
-            raise MalformedRequest("Request body has fields other than operation and params.",
-                                   {"unknown_fields": unknown[:20]})
-        return body.get("operation"), body.get("params")
+            raise MalformedRequest(f"Request body must be {expected}.")
+        return body
 
     # ---- errors -----------------------------------------------------------------------------------
     def _error_response(self, exc: Exception, correlation_id: str, method: str, path: str) -> Response:

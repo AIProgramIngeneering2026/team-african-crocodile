@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from jobservice.application.analysis import Analysis
 from jobservice.domain.job import Job
 
 
@@ -57,4 +58,32 @@ def error_body(code: str, message: str, details: Mapping[str, Any] | None, corre
             "details": plain(details) if details is not None else None,
             "correlation_id": correlation_id,
         }
+    }
+
+
+def analysis_to_dto(analysis: Analysis) -> dict[str, Any]:
+    """Schema `Analysis`: the agent's proposal and the operator's decision, as two separate objects."""
+    p, d = analysis.proposal, analysis.decision
+    status = "pending" if d is None else ("accepted" if d.choice == "accept" else "rejected")
+    return {
+        "proposal": {
+            "id": p.id,
+            "job_id": p.job_id,
+            "status": status,
+            "action": p.action,
+            "reason": p.reason,
+            "evidence": p.evidence_list(),
+            "confidence": p.confidence,
+            "agent": p.agent_version,
+            "context": plain(p.context),
+            "created_at": iso_utc(p.created_at),
+            "correlation_id": p.correlation_id,
+        },
+        "decision": None if d is None else {
+            "choice": d.choice,
+            "comment": d.comment,
+            "operator": d.operator,
+            "decided_at": iso_utc(d.decided_at),
+            "correlation_id": d.correlation_id,
+        },
     }

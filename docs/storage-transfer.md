@@ -30,6 +30,9 @@ skipped (already there) 0, history records copied 3
 | The same `Idempotency-Key` on a *different* Job in PostgreSQL rolls everything back | dropping either Job silently would break ADR-0003 |
 | Rows are copied as they are | no Tool runs again; status, result, error and timestamps stay as they were |
 
+Practice 8: the command moves Jobs and their history only. Proposals and operator decisions
+(`job_proposals`, `proposal_decisions`) are not transferred; a moved Job can be analysed again on the new database.
+
 ## Procedure in production
 
 1. Stop the old service (it must not create Jobs during the move).
