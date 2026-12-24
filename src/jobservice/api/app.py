@@ -245,7 +245,7 @@ class JobServiceApp:
     def health_ready(self, environ: dict[str, Any], correlation_id: str) -> Response:
         """Readiness: requests can be served — the database answers and has our schema. A fresh connection
         every call, so readiness comes back by itself once the database is back. Not OpenWeatherMap: without it
-        only `weather_report` fails (with a documented error), the rest of the service works."""
+        only `get_weather` fails (with a documented error), the rest of the service works."""
         try:
             self._storage.ping()
         except StorageUnavailable:

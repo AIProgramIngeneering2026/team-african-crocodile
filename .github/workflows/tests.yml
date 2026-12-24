@@ -105,6 +105,9 @@ jobs:
                | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["status"]=="done", j; print(j["id"])')
           curl -fsS "http://127.0.0.1:8000/jobs/$id"
 
+      - name: Advice with the mock agent (README «Совет оператору», practice 8)
+        run: scripts/demo_advice.sh http://127.0.0.1:8000
+
       - name: Database stopped — readiness 503, liveness 200
         run: |
           docker compose stop db

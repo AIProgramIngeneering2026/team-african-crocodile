@@ -82,7 +82,7 @@ mistake writes `***`.
 | `GET /health/ready` | `200` when the database answers `SELECT 1 FROM jobs`; otherwise `503` + `Retry-After: 1` | the database (reachable **and** migrated) | while it fails, traffic is not sent to the instance; every call opens a new connection, so readiness returns by itself when the database is back — no restart |
 | `GET /health` | the readiness rule | as readiness | kept for clients of Practices 4–6 |
 
-OpenWeatherMap is in neither check: without it only `weather_report` Jobs fail, with
+OpenWeatherMap is in neither check: without it only `get_weather` Jobs fail, with
 `WEATHER_SERVICE_UNAVAILABLE` / `WEATHER_TIMEOUT` (docs/openweathermap.md); the rest of the service works.
 
 Docker Compose uses readiness as the healthcheck of the `app` service (compose.yaml). Proof:
