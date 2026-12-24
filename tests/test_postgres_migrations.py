@@ -21,10 +21,10 @@ def tables(url: str) -> set[str]:
 
 
 def test_migrate_creates_the_schema_once_and_records_it(pg_url):
-    assert storage.migrate(pg_url) == [1, 2]
-    assert tables(pg_url) == {"jobs", "job_history", "schema_migrations"}
+    assert storage.migrate(pg_url) == [1, 2, 3]
+    assert tables(pg_url) == {"jobs", "job_history", "schema_migrations", "job_proposals", "proposal_decisions"}
     assert storage.migrate(pg_url) == []  # second run: nothing to do
-    assert storage.current_version(pg_url) == 2 and storage.pending(pg_url) == []
+    assert storage.current_version(pg_url) == 3 and storage.pending(pg_url) == []
 
 
 def test_service_refuses_a_database_that_is_not_migrated(pg_url):

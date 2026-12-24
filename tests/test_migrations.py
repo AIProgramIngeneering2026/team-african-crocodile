@@ -36,16 +36,25 @@ def mig_dir(tmp_path: Path) -> Path:
     return target
 
 
+def newest(directory: Path) -> Path:
+    """The migration file with the highest number (tests must not assume which one it is)."""
+    return sorted(directory.glob("*.sql"))[-1]
+
+
+LATEST = len(load_migrations())
+
+
 def test_migrations_are_numbered_without_gaps():
     assert [m.version for m in load_migrations()] == list(range(1, len(load_migrations()) + 1))
 
 
 def test_migrations_apply_to_an_empty_database(tmp_path):
     db = tmp_path / "empty.db"
-    assert current_version(db) == 0 and [m.version for m in pending(db)] == [1, 2]
-    assert migrate(db) == [1, 2]
-    assert current_version(db) == 2 and pending(db) == []
-    assert {"jobs", "job_history", "schema_migrations", "ix_jobs_unfinished", "ix_job_history_job_id"} <= tables_and_indexes(db)
+    assert current_version(db) == 0 and [m.version for m in pending(db)] == [1, 2, 3]
+    assert migrate(db) == [1, 2, 3]
+    assert current_version(db) == 3 and pending(db) == []
+    assert {"jobs", "job_history", "schema_migrations", "ix_jobs_unfinished", "ix_job_history_job_id",
+            "job_proposals", "proposal_decisions"} <= tables_and_indexes(db)
     with raw_db(db) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert_current(db)  # does not raise
@@ -62,10 +71,11 @@ def test_service_refuses_to_start_on_a_missing_or_old_schema(tmp_path, mig_dir):
         build_app(tmp_path / "never-migrated.db")
     assert not (tmp_path / "never-migrated.db").exists()  # the service does not create tables itself
 
-    (mig_dir / "0002_create_job_history.sql").unlink()
+    last = newest(mig_dir)
+    last.unlink()
     old = tmp_path / "old.db"
-    migrate(old, mig_dir)  # only 0001
-    with pytest.raises(SchemaNotCurrent, match="0002_create_job_history"):
+    migrate(old, mig_dir)  # all but the newest
+    with pytest.raises(SchemaNotCurrent, match=last.stem):
         build_app(old)
 
 
@@ -81,7 +91,7 @@ def test_editing_an_applied_migration_is_refused(tmp_path, mig_dir):
 def test_database_newer_than_the_code_is_refused(tmp_path, mig_dir):
     db = tmp_path / "x.db"
     migrate(db, mig_dir)
-    (mig_dir / "0002_create_job_history.sql").unlink()
+    newest(mig_dir).unlink()
     with pytest.raises(MigrationError, match="newer"):
         migrate(db, mig_dir)
 
@@ -89,13 +99,14 @@ def test_database_newer_than_the_code_is_refused(tmp_path, mig_dir):
 def test_a_failing_migration_changes_nothing(tmp_path, mig_dir):
     db = tmp_path / "x.db"
     migrate(db, mig_dir)
-    (mig_dir / "0003_broken.sql").write_text(
+    broken = f"{LATEST + 1:04d}_broken"
+    (mig_dir / f"{broken}.sql").write_text(
         "ALTER TABLE jobs ADD COLUMN note TEXT;\nCREATE TABLE half_done (id INTEGER);\nTHIS IS NOT SQL;\n"
     )
     before = tables_and_indexes(db)
-    with pytest.raises(MigrationError, match="0003_broken"):
+    with pytest.raises(MigrationError, match=broken):
         migrate(db, mig_dir)
-    assert current_version(db) == 2 and tables_and_indexes(db) == before
+    assert current_version(db) == LATEST and tables_and_indexes(db) == before
     with raw_db(db) as conn:
         assert "note" not in {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
 
@@ -119,7 +130,7 @@ def test_0002_backfills_history_for_jobs_written_before_it(tmp_path, mig_dir):
             " status, result_json, created_at, started_at, finished_at) VALUES"
             " ('j1', 'transform_text', '{}', 'k1', 'h', 'transform_text/1', 'c', 'done', '{}', 't0', 't1', 't2')"
         )
-    assert migrate(db, mig_dir) == [2]
+    assert migrate(db, mig_dir) == list(range(2, LATEST + 1))
     with raw_db(db) as conn:
         assert conn.execute("SELECT job_id, from_status, to_status, at FROM job_history").fetchall() == [
             ("j1", None, "done", "t2")

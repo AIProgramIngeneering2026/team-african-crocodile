@@ -23,6 +23,7 @@ import psycopg
 from psycopg import errors
 
 from jobservice.application.ports import DuplicateIdempotencyKey, HistoryRecord, JobStateConflict, StorageUnavailable
+from jobservice.application.proposals import Decision, DecisionExists, Proposal, ProposalExists
 from jobservice.domain.job import Job, JobError, JobStatus
 
 logger = logging.getLogger(__name__)
@@ -33,11 +34,19 @@ _JOB_COLUMNS = (
     "id, operation, params_json, idempotency_key, request_hash, tool_version, correlation_id, status, "
     "result_json, error_code, error_message, error_details_json, created_at, started_at, finished_at"
 )
+_PROPOSAL_COLUMNS = (
+    "id, job_id, action, reason, evidence_json, confidence, context_json, agent_version, correlation_id, created_at"
+)
+_DECISION_COLUMNS = "proposal_id, choice, comment, operator, decided_at, correlation_id"
 
 
 def _dump(value: Mapping[str, Any] | None) -> str | None:
     if value is None:
         return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _dump_list(value: list[Any]) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
@@ -178,6 +187,67 @@ class PostgresJobRepository:
             err.message if err else None,
             _dump(dict(err.details)) if err and err.details is not None else None,
         )
+
+    # ---- ProposalRepository (Practice 8): rows written once; UNIQUE / PRIMARY KEY decide races --------------
+    def add_proposal(self, proposal: Proposal) -> None:
+        try:
+            with self._transaction() as conn:
+                conn.execute(
+                    f"INSERT INTO job_proposals ({_PROPOSAL_COLUMNS}) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (proposal.id, proposal.job_id, proposal.action, proposal.reason,
+                     _dump_list(proposal.evidence_list()), proposal.confidence, _dump(dict(proposal.context)),
+                     proposal.agent_version, proposal.correlation_id, proposal.created_at),
+                )
+        except errors.UniqueViolation as exc:
+            winner = self.proposal_for_job(proposal.job_id)
+            if winner is None:  # pragma: no cover — the unique row cannot disappear
+                raise
+            raise ProposalExists(winner) from exc
+        except errors.ForeignKeyViolation as exc:
+            raise LookupError(f"Job {proposal.job_id} does not exist") from exc
+
+    def proposal_for_job(self, job_id: str) -> Proposal | None:
+        return self._one_proposal("job_id", job_id)
+
+    def get_proposal(self, proposal_id: str) -> Proposal | None:
+        return self._one_proposal("id", proposal_id)
+
+    def add_decision(self, decision: Decision) -> None:
+        try:
+            with self._transaction() as conn:
+                conn.execute(
+                    f"INSERT INTO proposal_decisions ({_DECISION_COLUMNS}) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (decision.proposal_id, decision.choice, decision.comment, decision.operator,
+                     decision.decided_at, decision.correlation_id),
+                )
+        except errors.UniqueViolation as exc:
+            winner = self.decision_for(decision.proposal_id)
+            if winner is None:  # pragma: no cover
+                raise
+            raise DecisionExists(winner) from exc
+        except errors.ForeignKeyViolation as exc:
+            raise LookupError(f"Proposal {decision.proposal_id} does not exist") from exc
+
+    def decision_for(self, proposal_id: str) -> Decision | None:
+        with self._connection() as conn:
+            row = conn.execute(f"SELECT {_DECISION_COLUMNS} FROM proposal_decisions WHERE proposal_id = %s",
+                               (proposal_id,)).fetchone()
+        if row is None:
+            return None
+        return Decision(row[0], row[1], row[2], row[3], _utc(row[4]), row[5])
+
+    def _one_proposal(self, column: str, value: str) -> Proposal | None:
+        assert column in ("id", "job_id")  # never user input
+        with self._connection() as conn:
+            row = conn.execute(f"SELECT {_PROPOSAL_COLUMNS} FROM job_proposals WHERE {column} = %s",
+                               (value,)).fetchone()
+        if row is None:
+            return None
+        return Proposal(id=row[0], job_id=row[1], action=row[2], reason=row[3],
+                        evidence=tuple((e["field"], e["value"]) for e in json.loads(row[4])),
+                        confidence=row[5], context=json.loads(row[6]), agent_version=row[7],
+                        correlation_id=row[8], created_at=_utc(row[9]))
 
     @staticmethod
     def _to_job(row: tuple[Any, ...]) -> Job:
