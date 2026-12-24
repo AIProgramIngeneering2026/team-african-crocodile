@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 from jobservice.application.ports import DuplicateIdempotencyKey, HistoryRecord, JobStateConflict, StorageUnavailable
+from jobservice.application.proposals import Decision, DecisionExists, Proposal, ProposalExists
 from jobservice.domain.job import Job, JobError, JobStatus
 from jobservice.infrastructure.migrator import connect
 
@@ -31,11 +32,19 @@ _JOB_COLUMNS = (
     "id, operation, params_json, idempotency_key, request_hash, tool_version, correlation_id, status, "
     "result_json, error_code, error_message, error_details_json, created_at, started_at, finished_at"
 )
+_PROPOSAL_COLUMNS = (
+    "id, job_id, action, reason, evidence_json, confidence, context_json, agent_version, correlation_id, created_at"
+)
+_DECISION_COLUMNS = "proposal_id, choice, comment, operator, decided_at, correlation_id"
 
 
 def _dump(value: Mapping[str, Any] | None) -> str | None:
     if value is None:
         return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _dump_list(value: list[Any]) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
@@ -147,6 +156,62 @@ class SqliteJobRepository:
                 f"SELECT {_JOB_COLUMNS} FROM jobs WHERE status IN ('created', 'running') ORDER BY created_at"
             ).fetchall()
         return [self._to_job(r) for r in rows]
+
+    # ---- ProposalRepository (Practice 8): rows written once; UNIQUE / PRIMARY KEY decide races --------------
+    def add_proposal(self, proposal: Proposal) -> None:
+        try:
+            with self._transaction() as conn:
+                conn.execute(
+                    f"INSERT INTO job_proposals ({_PROPOSAL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (proposal.id, proposal.job_id, proposal.action, proposal.reason,
+                     _dump_list(proposal.evidence_list()), proposal.confidence, _dump(dict(proposal.context)),
+                     proposal.agent_version, proposal.correlation_id, _ts(proposal.created_at)),
+                )
+        except sqlite3.IntegrityError as exc:
+            winner = self.proposal_for_job(proposal.job_id)
+            if winner is not None:
+                raise ProposalExists(winner) from exc
+            raise LookupError(f"Job {proposal.job_id} does not exist") from exc
+
+    def proposal_for_job(self, job_id: str) -> Proposal | None:
+        return self._one_proposal("job_id", job_id)
+
+    def get_proposal(self, proposal_id: str) -> Proposal | None:
+        return self._one_proposal("id", proposal_id)
+
+    def add_decision(self, decision: Decision) -> None:
+        try:
+            with self._transaction() as conn:
+                conn.execute(
+                    f"INSERT INTO proposal_decisions ({_DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+                    (decision.proposal_id, decision.choice, decision.comment, decision.operator,
+                     _ts(decision.decided_at), decision.correlation_id),
+                )
+        except sqlite3.IntegrityError as exc:
+            winner = self.decision_for(decision.proposal_id)
+            if winner is not None:
+                raise DecisionExists(winner) from exc
+            raise LookupError(f"Proposal {decision.proposal_id} does not exist") from exc
+
+    def decision_for(self, proposal_id: str) -> Decision | None:
+        with self._connection() as conn:
+            row = conn.execute(f"SELECT {_DECISION_COLUMNS} FROM proposal_decisions WHERE proposal_id = ?",
+                               (proposal_id,)).fetchone()
+        if row is None:
+            return None
+        return Decision(row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4]), row[5])
+
+    def _one_proposal(self, column: str, value: str) -> Proposal | None:
+        assert column in ("id", "job_id")  # never user input
+        with self._connection() as conn:
+            row = conn.execute(f"SELECT {_PROPOSAL_COLUMNS} FROM job_proposals WHERE {column} = ?",
+                               (value,)).fetchone()
+        if row is None:
+            return None
+        return Proposal(id=row[0], job_id=row[1], action=row[2], reason=row[3],
+                        evidence=tuple((e["field"], e["value"]) for e in json.loads(row[4])),
+                        confidence=row[5], context=json.loads(row[6]), agent_version=row[7],
+                        correlation_id=row[8], created_at=datetime.fromisoformat(row[9]))
 
     # ---- diagnostics and health -------------------------------------------------------------------
     def history(self, job_id: str) -> list[HistoryRecord]:

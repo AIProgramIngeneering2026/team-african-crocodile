@@ -20,6 +20,7 @@ from jobservice.application import (
     ToolError,
     ToolResult,
 )
+from jobservice.application.weather import WeatherData, WeatherError
 from jobservice.domain import Job, JobError
 
 
@@ -126,3 +127,25 @@ def raw_db(path):
             yield conn
     finally:
         conn.close()
+
+
+# ---- Practice 8: a weather provider whose next answer the test sets -----------------------------------------
+ADDIS = WeatherData(city_id=344979, city_name="Addis Ababa", country="ET", lat=9.025, lon=38.7469,
+                    temperature=16.5, humidity_pct=55, pressure_hpa=1019, wind_speed=3.1,
+                    observed_at=datetime(2026, 12, 24, 11, 50, tzinfo=timezone.utc))
+TIMEOUT = WeatherError(codes.WEATHER_SERVICE_UNAVAILABLE, "Request timed out after 10 s.",
+                       details={"cause": "read_timeout", "attempts": 2, "elapsed_ms": 10512}, retryable=True)
+
+
+class ScriptedWeather:
+    """WeatherProvider whose next answer is set by the test; counts the calls (the 'external operation')."""
+
+    def __init__(self) -> None:
+        self.next: WeatherData | WeatherError = ADDIS
+        self.calls = 0
+
+    def current(self, query, *, budget_s, correlation_id):
+        self.calls += 1
+        if isinstance(self.next, WeatherError):
+            raise self.next
+        return self.next

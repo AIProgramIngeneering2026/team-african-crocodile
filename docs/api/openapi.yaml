@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Job Execution Service API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Runs small computations as Jobs and keeps their history.
     Operations (Tools): `convert_unit`, `get_weather`, `transform_text`.
@@ -49,6 +49,8 @@ servers:
 tags:
   - name: jobs
   - name: health
+  - name: advice
+    description: The agent suggests, the operator decides (practice 8, docs/advice-contract.md).
 
 paths:
   /jobs:
@@ -331,6 +333,226 @@ paths:
                   message: Job not found.
                   details: null
                   correlation_id: 3c4d5e6f7a
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /jobs/{job_id}/analysis:
+    post:
+      tags: [advice]
+      operationId: requestAnalysis
+      summary: Ask the advisor for the next step for a finished Job (practice 8)
+      description: |
+        No body. Checks before the advisor is called: the Job exists (`404 JOB_NOT_FOUND`), its operation can be
+        analysed — only `get_weather` (`422 ANALYSIS_NOT_SUPPORTED`), it is finished (`409 JOB_NOT_FINISHED`).
+        If a proposal exists it is returned with `200` and `Idempotent-Replayed: true`, the advisor is not called;
+        two concurrent requests get the same proposal. The advisor's answer is checked before it is stored
+        (docs/advice-contract.md §3): a wrong answer gives `502 AGENT_RESPONSE_INVALID`, no answer in time
+        `504 AGENT_TIMEOUT`, a failure `502 AGENT_UNAVAILABLE` — nothing is stored, ask again later.
+        The Job is never changed.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '201':
+          description: A new proposal, waiting for the operator's decision.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+              example:
+                proposal:
+                  id: 6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f
+                  job_id: 9b2e7c1a-5d4f-4e3b-a2c1-7f6e5d4c3b2a
+                  status: pending
+                  action: check_provider_status
+                  reason: The provider did not answer in time. Check its status before anyone sends the request again.
+                  evidence:
+                    - { field: error.code, value: WEATHER_SERVICE_UNAVAILABLE }
+                    - { field: error.details.cause, value: read_timeout }
+                  confidence: 0.8
+                  agent: mock-advisor/1
+                  context:
+                    operation: get_weather
+                    status: error
+                    params.city: Addis Ababa
+                    params.units: metric
+                    error.code: WEATHER_SERVICE_UNAVAILABLE
+                    error.details.cause: read_timeout
+                    error.details.attempts: 2
+                  created_at: '2026-12-24T12:00:00.000Z'
+                  correlation_id: c0ffee000001
+                decision: null
+        '200':
+          description: The proposal stored earlier (and its decision, if any).
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotent-Replayed:
+              schema: { type: string, enum: ['true'] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+        '404':
+          description: '`JOB_NOT_FOUND`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: '`JOB_NOT_FINISHED` — the Job is `created` or `running`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: JOB_NOT_FINISHED
+                  message: The Job has not finished yet; ask for the analysis when it is done or failed.
+                  details: { status: running }
+                  correlation_id: 5e6f7a8b9c
+        '422':
+          description: '`ANALYSIS_NOT_SUPPORTED` — only get_weather Jobs are analysed.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: '`AGENT_RESPONSE_INVALID` (details `reason`, `field`) or `AGENT_UNAVAILABLE`. Nothing stored.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: AGENT_RESPONSE_INVALID
+                  message: "The advisor's answer was refused: a fact does not match the data of the Job. Nothing was saved; ask again later."
+                  details: { reason: evidence_not_in_context, field: 'evidence[0]' }
+                  correlation_id: 6f7a8b9c0d
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+        '504':
+          description: '`AGENT_TIMEOUT` — the advisor did not answer in time. Nothing stored.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    get:
+      tags: [advice]
+      operationId: getAnalysis
+      summary: The proposal for a Job and the operator's decision (practice 8)
+      description: Reading never starts an analysis. `GET /jobs/{job_id}` is not changed by the advice.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: The proposal and the decision (`null` until decided).
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+        '404':
+          description: '`JOB_NOT_FOUND`, or `PROPOSAL_NOT_FOUND` — the Job was never analysed.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: PROPOSAL_NOT_FOUND
+                  message: 'No proposal for this Job yet: ask for the analysis first.'
+                  details: null
+                  correlation_id: 7a8b9c0d1e
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/StorageUnavailable'
+
+  /proposals/{proposal_id}/decision:
+    post:
+      tags: [advice]
+      operationId: decideProposal
+      summary: Accept or reject a proposal, with a comment (practice 8)
+      description: |
+        The first decision is final and gets the SERVER time. The same choice and comment again (e.g. the answer was
+        lost) returns the stored decision with `200` and `Idempotent-Replayed: true`; another choice or comment gives
+        `409 DECISION_CONFLICT`. Accepting records consent only: the suggested action is not executed, the Job is not
+        run again and does not change.
+      parameters:
+        - name: proposal_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DecisionRequest' }
+            example: { choice: accept, comment: "I will check the provider's status page.", operator: OP-17 }
+      responses:
+        '201':
+          description: The decision was stored.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+        '200':
+          description: The same decision was stored before; it is returned unchanged.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotent-Replayed:
+              schema: { type: string, enum: ['true'] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+        '400':
+          description: '`MALFORMED_REQUEST` — the body is not a JSON object.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: '`PROPOSAL_NOT_FOUND`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: '`DECISION_CONFLICT` — already decided otherwise; details show the stored choice and time.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: DECISION_CONFLICT
+                  message: This proposal is already decided; the first decision is final.
+                  details: { choice: accept, operator: OP-17, decided_at: '2026-12-24T12:00:05.120000+00:00' }
+                  correlation_id: 8b9c0d1e2f
+        '413':
+          description: '`PAYLOAD_TOO_LARGE`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '415':
+          description: '`UNSUPPORTED_MEDIA_TYPE` — Content-Type must be application/json.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: '`VALIDATION_ERROR` — every wrong field in `details.fields`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -739,6 +961,70 @@ components:
               properties:
                 correlation_id: { type: string }
 
+    ProposalAction:
+      type: string
+      description: Closed list of suggestions (docs/advice-contract.md §2). None of them is executed by the service.
+      enum: [no_action, verify_city, retry_later, check_provider_status, fix_city_name, check_configuration,
+             escalate_to_provider, report_internal_error]
+    Evidence:
+      type: object
+      additionalProperties: false
+      required: [field, value]
+      properties:
+        field: { type: string, description: A field of `context`. }
+        value: { type: [string, number, boolean], description: Exactly its value in `context`. }
+    Proposal:
+      type: object
+      additionalProperties: false
+      required: [id, job_id, status, action, reason, evidence, confidence, agent, context, created_at, correlation_id]
+      properties:
+        id: { type: string, format: uuid }
+        job_id: { type: string }
+        status: { type: string, enum: [pending, accepted, rejected], description: '`pending` until decided.' }
+        action: { $ref: '#/components/schemas/ProposalAction' }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+        evidence:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: '#/components/schemas/Evidence' }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        agent: { type: string, description: 'Version of the advisor, e.g. mock-advisor/1.' }
+        context:
+          type: object
+          description: Exactly the allowlisted facts of the Job the advisor saw.
+          additionalProperties: { type: [string, number, boolean] }
+        created_at: { type: string, format: date-time }
+        correlation_id: { type: string, description: The request that asked for the analysis. }
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [choice, comment, operator, decided_at, correlation_id]
+      properties:
+        choice: { type: string, enum: [accept, reject] }
+        comment: { type: string, minLength: 1, maxLength: 1000 }
+        operator: { type: string }
+        decided_at: { type: string, format: date-time, description: Server time of the first decision. }
+        correlation_id: { type: string, description: The request that recorded the decision. }
+    Analysis:
+      type: object
+      additionalProperties: false
+      required: [proposal, decision]
+      description: The advisor's proposal and the operator's decision, kept apart.
+      properties:
+        proposal: { $ref: '#/components/schemas/Proposal' }
+        decision:
+          oneOf:
+            - { $ref: '#/components/schemas/Decision' }
+            - { type: 'null' }
+    DecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [choice, comment, operator]
+      properties:
+        choice: { type: string, enum: [accept, reject] }
+        comment: { type: string, minLength: 1, maxLength: 1000, description: Why — required, not blank. }
+        operator: { type: string, pattern: '^[A-Za-z0-9._@-]{1,64}$', description: 'Who decides (a label; ADR-0004).' }
     Liveness:
       type: object
       required: [status]

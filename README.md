@@ -176,7 +176,7 @@ curl -i http://127.0.0.1:8000/health/live   # 200 while the process answers (no 
 curl -i http://127.0.0.1:8000/health/ready  # 200 {"status":"ok","checks":{"database":"ok"}}; 503 without the database
 ```
 
-Контракт API — [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1, версия 1.1.0). Код проверяется по
+Контракт API — [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1, версия 1.2.0 — практика 8 добавила совет оператору). Код проверяется по
 нему тестами: каждый ответ в тестах API сверяется со схемой, статусом и заголовками из контракта.
 
 ## Структура кода

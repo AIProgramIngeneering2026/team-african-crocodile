@@ -174,3 +174,16 @@ Two tables (migration `0003`, SQLite and PostgreSQL), so the agent's answer and 
   `comment` (CHECK not blank), `operator`, `decided_at`, `correlation_id`.
 
 The rows are written once and never updated.
+
+## 6. Upgrading a database of Practice 7
+
+```bash
+python -m jobservice status      # version 2 (Practice 7)
+python -m jobservice migrate     # applies 0003_create_proposals: two new tables, jobs untouched
+python -m jobservice serve       # the new version refuses to start until this is done
+```
+
+Existing Jobs keep their exact `GET /jobs/{id}` answer and have no proposal until someone asks for one.
+`tests/test_advice_migration.py` runs this upgrade on SQLite and PostgreSQL: a finished Job written on the old
+schema, migration, analysis, decision, restart, and the old client's answer compared byte for byte.
+Rollback: docs/advice-plan.md, section 7.
